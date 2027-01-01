@@ -57,7 +57,7 @@ pub async fn find(
 ) -> Result<Replaces, ToolError> {
     let stored: Vec<Proposal> = match (ctx.conversation_id, ctx.vaults.clone()) {
         (Some(id), Some(vaults)) => tokio::task::spawn_blocking(move || {
-            vaults.with_conn(Domain::Chat, |c| proposals::of_conversation(c, id))
+            vaults.with_conn(Domain::Chat, |c| proposals::since_reset(c, id))
         })
         .await
         .ok()

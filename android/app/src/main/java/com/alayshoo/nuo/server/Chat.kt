@@ -186,6 +186,13 @@ data class Compaction(
 )
 
 /**
+ * The person started the main chat over: later turns send Nuo nothing up to
+ * turn [afterTurnId]. All of it stays stored and shown. Numbered along with
+ * the [Compaction]s, so one with a lower id came before it.
+ */
+data class Reset(val id: Long, val afterTurnId: Long, val createdAt: Long)
+
+/**
  * A whole conversation, as stored on the server, with the times its start
  * was summarized, oldest first; [compacting] while it is being summarized.
  */
@@ -205,6 +212,8 @@ data class Conversation(
     val earlierCostUsd: Double = 0.0,
     /** Why the last summary failed, if it did, and as far as the server says. */
     val compactionError: CompactionError? = null,
+    /** The times the person started it over, oldest first. */
+    val resets: List<Reset> = emptyList(),
 )
 
 /**
@@ -350,6 +359,7 @@ object ChatJson {
                     CompactionError(e.strOrNull("model").orEmpty(), reason, at, exchanges.lastOrNull { it.startedAt <= at }?.turnId)
                 }
             },
+            resets = o["resets"]?.jsonArray.orEmpty().map { resetOf(it.jsonObject) },
         )
     }
 
@@ -379,6 +389,11 @@ object ChatJson {
 
     /** Whether the summary asked for is being written: false when there was nothing to summarize. */
     fun compacting(json: JsonElement): Boolean = (json.jsonObject["compacting"] as? JsonPrimitive)?.booleanOrNull == true
+
+    private fun resetOf(o: JsonObject) = Reset(o.long("id"), o.long("after_turn_id"), o.longOrNull("created_at") ?: 0L)
+
+    /** The reset asked for; null when nothing was said since the last one. */
+    fun reset(json: JsonElement): Reset? = (json.jsonObject["reset"] as? JsonObject)?.let(::resetOf)
 
     /**
      * The model's messages for one turn, read into thoughts, tool uses and a

@@ -120,7 +120,7 @@ class Shots {
         "currency_setup", "currency_picker", "currency_dashboard_chf", "holdings_product_goals",
         "compaction_settings", "compaction_threshold", "compaction_saved", "compaction_model", "compaction_settings_dark",
         "chat_summary", "summary_sheet", "summary_sheet_end", "summary_sheet_dark", "chat_summarizing", "chat_waiting_summary", "chat_summary_moved",
-        "commands_light", "commands_dark", "commands_picked", "commands_summarizing", "commands_done", "summary_failed", "summary_failed_sheet", "commands_nothing",
+        "commands_light", "commands_dark", "commands_picked", "commands_summarizing", "commands_done", "summary_failed", "summary_failed_sheet", "commands_nothing", "reset_menu", "reset_done", "reset_done_dark",
         "main_light", "main_dark", "main_menu_light", "main_menu_dark", "main_side_new", "main_side_menu", "main_empty", "main_empty_menu", "main_summary", "main_none_menu",
         "checks_chat", "checks_chat_dark", "checks_chip", "checks_panel", "checks_panel_dark", "checks_cancelled", "checks_menu_unread", "checks_badge",
         "tasks_chat", "tasks_chat_dark", "tasks_panel", "tasks_panel_dark", "tasks_closed", "task_detail", "task_detail_dark",
@@ -157,6 +157,8 @@ class Shots {
         box.performTextInput("/")
         advance(1_000)
         compose.onNodeWithTag("command-/compact").assertExists()
+        // The main chat's alone.
+        compose.onAllNodesWithTag("command-/reset").assertCountEquals(0)
         save("commands_light")
         dark = true
         advance(1_000)
@@ -217,6 +219,35 @@ class Shots {
         advance(1_500)
         compose.onNodeWithTag("compact-problem").assertExists()
         save("commands_nothing")
+    }
+
+    /** The main chat started over: everything stays on screen, over a line saying so. */
+    @Test
+    fun startingOver() {
+        looperTime = true
+        compose.mainClock.autoAdvance = false
+        var dark by mutableStateOf(false)
+        val chats = com.alayshoo.nuo.server.DemoChats()
+        val session = demo(chats)
+        compose.setContent {
+            NuoTheme(dark = dark) { NuoShell(session, initial = Destination.Nuo, defaultWidgets = com.alayshoo.nuo.ui.finance.DemoWidgets) }
+        }
+        advance(4_000)
+        val box = compose.onNodeWithTag("composer")
+        box.performTextInput("/")
+        advance(1_000)
+        save("reset_menu")
+        compose.onNodeWithTag("command-/reset").performClick()
+        advance(1_000)
+        box.assert(androidx.compose.ui.test.hasText("/reset"))
+        compose.onNodeWithContentDescription("Send").performClick()
+        advance(2_000)
+        box.assert(androidx.compose.ui.test.hasText("/reset").not())
+        compose.onNodeWithTag("started-over").assertExists()
+        save("reset_done")
+        dark = true
+        advance(1_000)
+        save("reset_done_dark")
     }
 
     /**

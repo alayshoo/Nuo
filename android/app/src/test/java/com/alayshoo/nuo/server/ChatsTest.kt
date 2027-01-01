@@ -111,6 +111,10 @@ class ChatsTest {
         /** The conversations told to go on after all. */
         val wentOn = mutableListOf<Long>()
         override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
+        /** The conversations asked to start over, and what the server says to it. */
+        val startedOver = mutableListOf<Long>()
+        var onReset: (Long) -> Reset? = { null }
+        override suspend fun reset(id: Long): Reset? { startedOver += id; return onReset(id) }
         /** The conversations asked to be summarized, and what the server says to it. */
         val compacted = mutableListOf<Long>()
         var onCompact: (Long) -> Boolean = { true }
@@ -131,6 +135,38 @@ class ChatsTest {
             chats.reset()
             scope.coroutineContext[Job]!!.cancel()
         }
+    }
+
+    /** The main chat starts over where it is: nothing leaves the screen, and a line says where. */
+    @Test
+    fun theMainChatStartsOverWhenAsked() = test { fake, chats ->
+        fake.add(1, 100, "Side")
+        chats.open(1); settle()
+        assertFalse(chats.startOver())
+        assertEquals(Chats.OnlyMainStartsOver, chats.compactProblem)
+
+        chats.openMain(); settle()
+        assertFalse(chats.startOver())
+        assertEquals(Chats.NothingToReset, chats.compactProblem)
+        assertTrue(chats.send("Hello")); settle()
+        val said = chats.exchanges
+        assertEquals(1, said.size)
+
+        fake.onReset = { throw ServerError(409, "conversation_busy", null) }
+        assertTrue(chats.startOver()); settle()
+        assertTrue(chats.compactProblem!!.contains("busy"))
+        assertTrue(chats.resets.isEmpty())
+
+        val reset = Reset(3, said.last().turnId, 0)
+        fake.onReset = { reset }
+        assertTrue(chats.startOver()); settle()
+        assertNull(chats.compactProblem)
+        assertEquals(listOf(reset), chats.resets)
+        assertEquals(said, chats.exchanges)
+        // Once is enough: the server isn't asked again.
+        assertFalse(chats.startOver())
+        assertEquals(Chats.NothingToReset, chats.compactProblem)
+        assertEquals(listOf(99L, 99L), fake.startedOver)
     }
 
     /** Asked for, the summary is watched until the server has it; one that never came is said, and so is nothing to summarize. */

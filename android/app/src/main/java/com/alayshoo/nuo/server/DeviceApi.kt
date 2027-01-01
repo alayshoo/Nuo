@@ -221,6 +221,10 @@ open class DeviceApi(address: String, var token: String? = null, serverKey: Serv
     suspend fun compact(id: Long): Boolean =
         ChatJson.compacting(request("POST", "/v1/conversations/$id/compact"))
 
+    /** Starts the main chat [id] over: Nuo no longer sees what was said before. Null when nothing was said since the last time. */
+    suspend fun reset(id: Long): Reset? =
+        ChatJson.reset(request("POST", "/v1/conversations/$id/reset"))
+
     /** That message was taken back: Nuo goes on. */
     suspend fun keepGoing(id: Long, turn: Long) {
         request("DELETE", "/v1/conversations/$id/make_way?turn=$turn")

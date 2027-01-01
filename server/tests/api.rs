@@ -3987,6 +3987,73 @@ async fn a_conversation_is_compacted_when_the_user_asks() {
     );
 }
 
+/// `/reset` starts the main chat over: the model is sent nothing said
+/// before, while the app still gets it all. Side chats aren't reset.
+#[tokio::test]
+async fn the_main_chat_starts_over_when_the_user_asks() {
+    let model = Arc::new(Scripted {
+        replies: std::sync::Mutex::new(vec![
+            answer("Trains or flights?"),
+            answer("Hello!"),
+            answer("Sure."),
+        ]),
+        title: Some(answer("\"Side.\"")),
+        delay: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let h = harness_with(true, Some(agent_with(model.clone(), Registry::new())));
+    let (status, _) = h.authed("POST", "/v1/conversations/1/reset", None).await;
+    assert_ne!(status, StatusCode::OK, "locked");
+    h.unlock().await;
+    let (_, main) = h.authed("GET", "/v1/main", None).await;
+    let id = main["id"].clone();
+    let reset = format!("/v1/conversations/{id}/reset");
+    let (status, r) = h.authed("POST", &reset, None).await;
+    assert_eq!((status, r), (StatusCode::OK, json!({"reset": null})));
+    let (status, e) = h.authed("POST", "/v1/conversations/999/reset", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{e}");
+
+    // Not while Nuo is answering there.
+    let say_here = |text: &str| Some(json!({"conversation_id": id, "message": text}));
+    let (turn, refused) = tokio::join!(
+        h.authed("POST", "/v1/chat", say_here("Let's plan the Lisbon trip")),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            h.authed("POST", &reset, None).await
+        }
+    );
+    assert_eq!(turn.0, StatusCode::OK, "{}", turn.1);
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.1["error"], "conversation_busy");
+
+    let (status, r) = h.authed("POST", &reset, None).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["reset"]["after_turn_id"], turn.1["turn_id"]);
+    let (_, again) = h.authed("POST", &reset, None).await;
+    assert_eq!(again["reset"], Value::Null);
+
+    let (status, turn) = h.authed("POST", "/v1/chat", say_here("Hi")).await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    {
+        let seen = model.seen.lock().unwrap();
+        let sent = &seen[1].messages;
+        assert_eq!(sent.len(), 2, "the system prompt and the message");
+        assert_eq!(sent[0].role, "system");
+        assert_eq!(sent[1].content.as_deref(), Some("Hi"));
+    }
+    let (_, whole) = h
+        .authed("GET", &format!("/v1/conversations/{id}"), None)
+        .await;
+    assert_eq!(whole["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(whole["resets"], json!([r["reset"]]));
+    assert_eq!(whole["compactions"], json!([]));
+
+    let (_, side) = h.authed("POST", "/v1/chat", Some(say("Aside"))).await;
+    let side = format!("/v1/conversations/{}/reset", side["conversation_id"]);
+    let (status, _) = h.authed("POST", &side, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// A summary that fails leaves the conversation as it was, and the
 /// conversation says why, until the next one starts.
 #[tokio::test]

@@ -132,9 +132,10 @@ fun ChatScreen(
     val summarizing = chats.compactingHere
     val earlierCost = chats.earlierCostUsd
     val summaryError = chats.compactionError
+    val resets = chats.resets
     // Only the answer being written changes with each word that streams in: the rest is worked out once.
-    val settled = remember(exchanges, pendingHere, landed, compactions, summarizing, earlierCost, summaryError) {
-        turns(exchanges, pendingHere, null, landed, modelName, compactions, summarizing, earlierCost, summaryError)
+    val settled = remember(exchanges, pendingHere, landed, compactions, summarizing, earlierCost, summaryError, resets) {
+        turns(exchanges, pendingHere, null, landed, modelName, compactions, summarizing, earlierCost, summaryError, resets)
     }
     val turns = remember(settled, liveHere) { withLive(settled, liveHere) }
 
@@ -144,6 +145,8 @@ fun ChatScreen(
     val head = if (thread) 1 else 0
     // Nuo lives under the latest answer, not under the proposals that may follow it.
     val lastTurn = turns.lastOrNull { it is Turn.Nuo || it is Turn.User || it is Turn.Failed }
+    // Nuo doesn't remember what it asked before the chat was started over.
+    val startedOver = remember(turns) { turns.indexOfLast { it is Turn.StartedOver } > turns.indexOfLast { it is Turn.Nuo } }
     // One row per message and what came of it, so a message just sent can hold room for its answer.
     val exchangeRows = remember(turns) { exchangeGroups(turns) }
     val tail = remember { ConversationTail() }
@@ -247,6 +250,7 @@ fun ChatScreen(
         when (ChatCommand.of(text)) {
             // Files waiting stay for the next message.
             ChatCommand.Compact -> if (chats.compact()) chats.draft = ""
+            ChatCommand.Reset -> if (chats.startOver()) chats.draft = ""
             null -> if (chats.send(text)) chats.draft = ""
         }
     }
@@ -404,7 +408,7 @@ fun ChatScreen(
                                         onChecks = onChecks ?: {},
                                         onTask = onTask,
                                         // Its questions take a tap while they are the last thing said.
-                                        choicesOpen = turn === lastTurn && !turn.working && turn.reply == null,
+                                        choicesOpen = turn === lastTurn && !startedOver && !turn.working && turn.reply == null,
                                         onChoice = {
                                             chats.sendChoice(it).also { sent ->
                                                 if (!sent) attachProblem = "One message at a time: you can answer once Nuo is ready."
@@ -412,6 +416,7 @@ fun ChatScreen(
                                         },
                                     )
                                     is Turn.Summary -> SummaryDivider(onClick = { summaryShown = turn.compaction })
+                                    is Turn.StartedOver -> StartedOverDivider()
                                     is Turn.Summarizing -> SummarizingDivider()
                                     is Turn.SummaryFailed -> SummaryFailedDivider(onClick = { summaryErrorShown = turn.error })
                                     is Turn.Proposals -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -524,7 +529,7 @@ fun ChatScreen(
                     onRemove = chats::unqueue,
                 )
                 // Above the box, over whatever is there; not under a recording, which has the field's place.
-                CommandMenu(if (voice.recording) "" else chats.draft, onPick = { chats.draft = it.word })
+                CommandMenu(if (voice.recording) "" else chats.draft, onPick = { chats.draft = it.word }, main = chats.onMain)
                 Composer(
                     text = chats.draft,
                     onText = { chats.draft = it; attachProblem = null; chats.compactProblem = null },

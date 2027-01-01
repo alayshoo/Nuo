@@ -98,6 +98,9 @@ sealed interface Turn {
      */
     data class Summary(override val key: String, val compaction: com.alayshoo.nuo.server.Compaction) : Turn
 
+    /** Where the person last started the chat over: Nuo sees nothing above, which stays here. */
+    data class StartedOver(override val key: String) : Turn
+
     /** The start of the conversation is being summarized right now. */
     data class Summarizing(override val key: String) : Turn
 
@@ -138,11 +141,15 @@ fun turns(
     earlierCostUsd: Double = 0.0,
     /** Why the last summary failed, if it did. */
     summaryError: com.alayshoo.nuo.server.CompactionError? = null,
+    /** The times the chat was started over, oldest first: only the latest is shown. */
+    resets: List<com.alayshoo.nuo.server.Reset> = emptyList(),
 ): List<Turn> = buildList {
     val failed = summaryError?.takeIf { !summarizing && exchanges.isNotEmpty() }
     val failedAfter = failed?.let { f -> exchanges.lastOrNull { it.turnId == f.afterTurnId } ?: exchanges.last() }
     var total = earlierCostUsd
-    val latest = compactions.lastOrNull()
+    val reset = resets.lastOrNull()
+    // A summary from before the chat was started over isn't read any more.
+    val latest = compactions.lastOrNull()?.takeIf { reset == null || it.id > reset.id }
     // A summary made after the turns before it: its cost counts from the next answer on.
     var summaryCost = 0.0
     exchanges.forEachIndexed { i, e ->
@@ -165,6 +172,7 @@ fun turns(
             summaryCost += c.costUsd
             if (c === latest) add(Turn.Summary("s${c.id}", c))
         }
+        if (reset?.afterTurnId == e.turnId) add(Turn.StartedOver("r${reset.id}"))
         if (failed != null && e === failedAfter) add(Turn.SummaryFailed("summary-failed", failed))
     }
     if (summarizing && exchanges.isNotEmpty()) add(Turn.Summarizing("summarizing"))

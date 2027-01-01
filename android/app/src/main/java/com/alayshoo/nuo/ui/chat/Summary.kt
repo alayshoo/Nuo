@@ -52,6 +52,12 @@ internal fun SummaryDivider(onClick: () -> Unit) {
     }
 }
 
+/** Where the person started the chat over: Nuo sees nothing above this line. */
+@Composable
+internal fun StartedOverDivider() {
+    Divided { SummaryPill("Nuo starts fresh from here", Modifier.testTag("started-over"), icon = R.drawable.ic_refresh) }
+}
+
 /** The start of the conversation being summarized now, after an answer. */
 @Composable
 internal fun SummarizingDivider() {
