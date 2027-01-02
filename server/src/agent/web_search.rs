@@ -7,7 +7,7 @@
 //! conversation or the user's data. The search's cost counts with the turn
 //! (`TurnContext::model_calls`).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +24,11 @@ pub const SEARCH_INSTRUCTIONS: &str = include_str!("prompts/searchPrompt.md");
 const MAX_QUERY_CHARS: usize = 500;
 /// The answer stays short, but many models reason by default (a search
 /// model with no level set runs at its default), and reasoning counts
-/// against this: room for both.
+/// against this: room for both, unless the level is "none".
 const MAX_TOKENS: u32 = 6000;
+const MAX_TOKENS_REASONING: u32 = 16_000;
+/// That much takes longer than the gateway's own timeout on a slow model.
+const TIMEOUT: Duration = Duration::from_secs(240);
 /// Searches one request may run, and results across them: bounds its cost.
 /// `max_uses` is honoured by Exa, Parallel, Perplexity and Anthropic's own
 /// search; `max_total_results` by the non-native engines.
@@ -56,6 +59,10 @@ impl WebSearch {
     }
 
     fn request(&self, query: &str) -> ChatRequest {
+        let (max_tokens, less_tokens) = match self.cfg.reasoning.as_deref() {
+            Some("none") => (MAX_TOKENS, vec![]),
+            _ => (MAX_TOKENS_REASONING, vec![MAX_TOKENS]),
+        };
         ChatRequest {
             model: self.cfg.model.clone(),
             messages: vec![
@@ -71,12 +78,13 @@ impl WebSearch {
                     "max_total_results": MAX_TOTAL_RESULTS,
                 }),
             )],
-            max_tokens: Some(MAX_TOKENS),
+            max_tokens: Some(max_tokens),
             temperature: None,
             reasoning: Reasoning::effort(self.cfg.reasoning.as_deref()),
             plugins: Vec::new(),
             cache_control: None,
-            timeout: None,
+            timeout: Some(TIMEOUT),
+            less_tokens,
         }
     }
 }
@@ -134,8 +142,8 @@ impl Tool for WebSearch {
                 )));
             }
             let request = self.request(&query);
-            // No time limit of its own: the turn's bounds it, and a search
-            // cut off early may be billed without being counted.
+            // Long enough to end on its own (the turn's limit bounds it too):
+            // a search cut off early may be billed without being counted.
             let response = match self.model.chat(&request).await {
                 Ok(r) => r,
                 Err(e) => {

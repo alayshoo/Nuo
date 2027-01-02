@@ -159,6 +159,7 @@ impl Agent {
             plugins: Vec::new(),
             cache_control: None,
             timeout: Some(TIMEOUT),
+            less_tokens: Vec::new(),
         };
         let response = tokio::time::timeout(TIMEOUT, self.model.chat(&request))
             .await

@@ -16,6 +16,8 @@ data_dir = "/var/lib/nuo"
 # The API key is set from the app and kept in the encrypted settings vault,
 # never in this file or the environment.
 # base_url = "https://openrouter.ai/api/v1"
+# For a streamed chat answer, the longest the connection may be silent
+# (OpenRouter's keep-alives count); max_turn_secs is its limit in all.
 # timeout_secs = 120
 # Retries for temporary failures (network, 429, 5xx, no ZDR endpoint), with backoff.
 # max_retries = 5
@@ -27,10 +29,13 @@ data_dir = "/var/lib/nuo"
 # After this many model calls the model is told to wrap up (0: never).
 # note_rounds = 30
 # max_turn_secs = 900
+# The cost is checked between calls, so the last one can go past it.
 # max_cost_usd = 0.50
 # Token backstop for providers that don't report cost.
 # max_turn_tokens = 1500000
-# max_tokens = 4096  (at least 16000 while a reasoning level is set)
+# Per model call. Unless reasoning is set to none, 32000 is asked for where
+# the model and your credit allow it, as reasoning counts too.
+# max_tokens = 4096
 # Web search (the web skill): OpenRouter's engine, and results per search.
 # exa (about $0.007 a search), auto, native, parallel or perplexity. The
 # query goes to that engine (or the model provider's own search, for native),
