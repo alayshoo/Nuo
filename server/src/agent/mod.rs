@@ -273,7 +273,7 @@ pub enum EmptyWhy {
     Blocked,
     /// It used all its tokens before answering, usually on reasoning.
     Length,
-    /// Nothing that explains it: the one case worth asking again.
+    /// Nothing that explains it.
     Unclear,
 }
 
@@ -531,17 +531,27 @@ impl Agent {
         &self.model_id
     }
 
-    /// The model that names conversations.
-    /// Per call. With a reasoning level set, at least
-    /// [`MAX_TOKENS_REASONING`]: for models that take a thinking budget,
-    /// OpenRouter makes the level a share of this (high is about 80%).
-    fn max_tokens(&self) -> u32 {
-        match self.cfg.chat_reasoning.as_deref() {
-            None | Some("none") => self.cfg.max_tokens,
-            Some(_) => self.cfg.max_tokens.max(MAX_TOKENS_REASONING),
-        }
+    /// `max_tokens` for a chat call, and the smaller ones to ask for if that
+    /// is refused. Reasoning counts against it, and many models reason with
+    /// no level set, so there is room for it unless the level is "none". For
+    /// models that take a thinking budget, OpenRouter makes the level a share
+    /// of this (high is about 80%). `more`: that wasn't enough.
+    fn max_tokens(&self, more: bool) -> (u32, Vec<u32>) {
+        let least = self.cfg.max_tokens;
+        let sizes = match (self.cfg.chat_reasoning.as_deref(), more) {
+            (Some("none"), false) => vec![],
+            (Some("none"), true) | (None, false) => vec![MAX_TOKENS_ROOM],
+            (None, true) => vec![MAX_TOKENS_MORE, MAX_TOKENS_ROOM],
+            (Some(_), false) => vec![MAX_TOKENS_ROOM, MAX_TOKENS_REASONING],
+            (Some(_), true) => vec![MAX_TOKENS_MORE, MAX_TOKENS_ROOM, MAX_TOKENS_REASONING],
+        };
+        let mut sizes: Vec<u32> = sizes.into_iter().filter(|s| *s > least).collect();
+        sizes.push(least);
+        let first = sizes.remove(0);
+        (first, sizes)
     }
 
+    /// The model that names conversations.
     pub fn title_model_id(&self) -> &str {
         self.cfg.title_model.as_deref().unwrap_or(&self.model_id)
     }
@@ -665,10 +675,12 @@ impl Agent {
         let mut usage = TurnUsage::default();
         let mut round = 0;
         let mut note_at = None;
-        // The first empty answer of the turn that nothing explained: asked again once.
+        // The first empty answer of the turn that asking again may mend: done once.
         let mut retried: Option<EmptyAnswer> = None;
         // The call under way is that second try.
         let mut asking_again = false;
+        // An answer ran out of tokens: the rest of the turn gets more.
+        let mut more_room = false;
         let mut empty = None;
         // Cost when the provider reports it; tokens as a backstop when
         // it doesn't (a missing cost counts as 0).
@@ -686,17 +698,20 @@ impl Agent {
                 messages.push(Message::user(rounds_note(round, self.cfg.max_rounds)));
             }
             round += 1;
+            let (max_tokens, less_tokens) = self.max_tokens(more_room);
             let request = ChatRequest {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
                 // Again each round: a skill loaded in the last one adds its tools.
                 tools: self.tools.specs(|t| self.offered(t, &ctx.skills, ctx.kind)),
-                max_tokens: Some(self.max_tokens()),
+                max_tokens: Some(max_tokens),
                 temperature: self.cfg.temperature,
                 reasoning: Reasoning::effort(self.cfg.chat_reasoning.as_deref()),
                 plugins: Vec::new(),
                 cache_control: CacheControl::for_model(&self.model_id),
-                timeout: None,
+                // The turn's own limit: a long answer streams for minutes.
+                timeout: Some(self.max_turn()),
+                less_tokens,
             };
             emit(TurnEvent::Round {
                 round,
@@ -796,7 +811,7 @@ impl Agent {
                     choice.native_finish_reason,
                     message.reasoning,
                 );
-                let again = e.why == EmptyWhy::Unclear
+                let again = e.why != EmptyWhy::Blocked
                     && retried.is_none()
                     && round < self.cfg.max_rounds
                     && !over_budget(&usage)
@@ -814,6 +829,7 @@ impl Agent {
                     "empty answer"
                 );
                 if again {
+                    more_room = e.why == EmptyWhy::Length;
                     retried = Some(e);
                     asking_again = true;
                     continue;
@@ -1162,7 +1178,11 @@ fn truncate(s: String, max: usize) -> String {
     }
 }
 
-/// The least `max_tokens` a chat call gets with a reasoning level set.
+/// The `max_tokens` of a chat call to a model that may reason, and of the
+/// one after an answer that used it all up before saying anything.
+const MAX_TOKENS_ROOM: u32 = 32_000;
+const MAX_TOKENS_MORE: u32 = 64_000;
+/// What a call with a reasoning level set gets where that is refused.
 pub const MAX_TOKENS_REASONING: u32 = 16_000;
 
 #[cfg(test)]
@@ -1777,7 +1797,7 @@ mod tests {
         let seen = model.seen.lock().unwrap();
         let body = serde_json::to_value(&seen[1]).unwrap();
         assert_eq!(body["reasoning"], json!({"effort": "high"}));
-        assert_eq!(body["max_tokens"], MAX_TOKENS_REASONING);
+        assert_eq!(body["max_tokens"], MAX_TOKENS_ROOM);
         // The tool-calling message goes back with its reasoning, as is.
         assert_eq!(body["messages"][2]["reasoning_details"], details);
         // The turn's messages, stored and sent to the app, carry none.
@@ -1793,7 +1813,47 @@ mod tests {
             .unwrap();
         let body = serde_json::to_value(&model.seen.lock().unwrap()[0]).unwrap();
         assert!(body.get("reasoning").is_none(), "{body}");
-        assert_eq!(body["max_tokens"], 4096);
+        // It may well be to reason: there is room for that.
+        assert_eq!(body["max_tokens"], MAX_TOKENS_ROOM);
+    }
+
+    #[test]
+    fn room_to_reason_steps_down_to_what_any_model_gives() {
+        let room = |level: Option<&str>, max_tokens, more| {
+            let cfg = AgentConfig {
+                chat_reasoning: level.map(str::to_string),
+                max_tokens,
+                ..AgentConfig::default()
+            };
+            agent(Scripted::new(vec![]), cfg).max_tokens(more)
+        };
+        assert_eq!(room(None, 4096, false), (32_000, vec![4096]));
+        assert_eq!(room(None, 4096, true), (64_000, vec![32_000, 4096]));
+        assert_eq!(room(Some("low"), 4096, false), (32_000, vec![16_000, 4096]));
+        assert_eq!(room(Some("none"), 4096, false), (4096, vec![]));
+        assert_eq!(room(Some("none"), 4096, true), (32_000, vec![4096]));
+        // A higher limit in the config stands.
+        assert_eq!(room(None, 50_000, false), (50_000, vec![]));
+        assert_eq!(room(None, 50_000, true), (64_000, vec![50_000]));
+    }
+
+    #[tokio::test]
+    async fn an_answer_out_of_tokens_is_asked_again_with_more() {
+        let used_up = nothing(json!("length"), json!("max_tokens"), Value::Null);
+        let model = Scripted::new(vec![
+            used_up,
+            calls(&[("c1", "add", r#"{"a":1,"b":2}"#)]),
+            answer("3"),
+        ]);
+        let turn = agent(model.clone(), AgentConfig::default())
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.reply.as_deref(), Some("3"));
+        let seen = model.seen.lock().unwrap();
+        // And keeps it for the rest of the turn.
+        let asked: Vec<_> = seen.iter().map(|r| r.max_tokens.unwrap()).collect();
+        assert_eq!(asked, [MAX_TOKENS_ROOM, MAX_TOKENS_MORE, MAX_TOKENS_MORE]);
     }
 
     #[tokio::test]
@@ -1921,8 +1981,8 @@ mod tests {
             assert!(turn.messages.is_empty());
             assert_eq!(turn.reply, None);
             assert_eq!(turn.empty.unwrap().why, EmptyWhy::Length);
-            // Asking again would end the same way.
-            assert_eq!(model.seen.lock().unwrap().len(), 1);
+            // Asked again with more room, and only once.
+            assert_eq!(model.seen.lock().unwrap().len(), 2);
         }
     }
 

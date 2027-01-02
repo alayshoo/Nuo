@@ -16,7 +16,10 @@
 //! Logs carry metadata only (model, provider, tokens, cost, latency), never
 //! prompt or response text.
 
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -174,6 +177,34 @@ pub struct ChatRequest {
     /// timeout: for answers known to take long. Never sent.
     #[serde(skip)]
     pub timeout: Option<Duration>,
+    /// Smaller `max_tokens` to ask for, in turn, when this much is refused:
+    /// OpenRouter leaves out providers that can't answer at that length, and
+    /// wants credit for all of it. Never sent.
+    #[serde(skip)]
+    pub less_tokens: Vec<u32>,
+}
+
+impl ChatRequest {
+    /// The same request with the next smaller `max_tokens`, if `e` may be
+    /// about that and there is one.
+    fn smaller(&self, e: &GatewayError) -> Option<Self> {
+        let refused = match e {
+            // 400: longer than the model answers, or than its context has
+            // left. 402: more than the credit left pays for.
+            GatewayError::Upstream {
+                status: 400 | 402, ..
+            } => true,
+            GatewayError::Upstream { status: 404, .. } => e.is_retryable(),
+            _ => false,
+        };
+        let (&less, rest) = self.less_tokens.split_first().filter(|_| refused)?;
+        tracing::warn!(model = %self.model, error = %e, max_tokens = less, "asking for a shorter answer");
+        Some(Self {
+            max_tokens: Some(less),
+            less_tokens: rest.to_vec(),
+            ..self.clone()
+        })
+    }
 }
 
 /// OpenRouter's top-level `cache_control`: the provider caches the prompt
@@ -333,6 +364,9 @@ pub enum GatewayError {
     },
     #[error("response had no choices")]
     Empty,
+    /// A streamed answer went silent.
+    #[error("the answer stopped arriving")]
+    Stalled,
 }
 
 /// What a successful status comes with: an answer, or all the same an error.
@@ -422,7 +456,7 @@ impl GatewayError {
             GatewayError::Upstream { status, .. } => matches!(status, 408 | 429 | 500..=599),
             // The provider may already have billed for it, and a retry's
             // cost would not reach the turn's budget.
-            GatewayError::Empty => false,
+            GatewayError::Empty | GatewayError::Stalled => false,
         }
     }
 }
@@ -460,6 +494,9 @@ pub struct Gateway {
     base_url: String,
     api_key: SecretString,
     retry: RetryPolicy,
+    /// How long a call may take; a streamed one that has its own timeout,
+    /// how long it may be silent.
+    timeout: Duration,
 }
 
 impl Gateway {
@@ -474,6 +511,7 @@ impl Gateway {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
             retry: RetryPolicy::default(),
+            timeout,
         })
     }
 
@@ -485,8 +523,14 @@ impl Gateway {
     /// Send a chat request, retrying temporary failures (see module docs).
     pub async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, GatewayError> {
         let mut retry = 0;
+        let mut request = Cow::Borrowed(request);
         loop {
-            match self.chat_once(request).await {
+            let result = self.chat_once(&request).await;
+            if let Some(smaller) = result.as_ref().err().and_then(|e| request.smaller(e)) {
+                request = Cow::Owned(smaller);
+                continue;
+            }
+            match result {
                 Err(e) if e.is_retryable() && retry < self.retry.max_retries => {
                     let delay = self.retry.delay(retry);
                     retry += 1;
@@ -714,18 +758,26 @@ impl Gateway {
         on_text: OnText<'_>,
     ) -> Result<ChatResponse, GatewayError> {
         let mut retry = 0;
+        let mut request = Cow::Borrowed(request);
         loop {
             let sent = std::sync::atomic::AtomicBool::new(false);
             let counted = |t: Streamed<'_>| {
                 sent.store(true, std::sync::atomic::Ordering::Relaxed);
                 on_text(t)
             };
-            match self.chat_stream_once(request, &counted).await {
-                Err(e)
-                    if e.is_retryable()
-                        && retry < self.retry.max_retries
-                        && !sent.load(std::sync::atomic::Ordering::Relaxed) =>
-                {
+            let result = self.chat_stream_once(&request, &counted).await;
+            let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+            if let Some(smaller) = result
+                .as_ref()
+                .err()
+                .filter(|_| !sent)
+                .and_then(|e| request.smaller(e))
+            {
+                request = Cow::Owned(smaller);
+                continue;
+            }
+            match result {
+                Err(e) if e.is_retryable() && retry < self.retry.max_retries && !sent => {
                     let delay = self.retry.delay(retry);
                     retry += 1;
                     tracing::warn!(
@@ -740,6 +792,18 @@ impl Gateway {
                 }
                 result => return result,
             }
+        }
+    }
+
+    /// The next part of a stream, unless nothing comes for too long
+    /// (OpenRouter sends keep-alives while a model thinks).
+    async fn in_time<T>(
+        &self,
+        part: impl Future<Output = reqwest::Result<T>>,
+    ) -> Result<T, GatewayError> {
+        match tokio::time::timeout(self.timeout, part).await {
+            Ok(r) => Ok(r?),
+            Err(_) => Err(GatewayError::Stalled),
         }
     }
 
@@ -763,7 +827,7 @@ impl Gateway {
         if let Some(t) = request.timeout {
             call = call.timeout(t);
         }
-        let mut resp = call.send().await?;
+        let mut resp = self.in_time(call.send()).await?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -774,7 +838,7 @@ impl Gateway {
 
         let mut assembler = StreamAssembler::default();
         let mut pending: Vec<u8> = Vec::new();
-        'read: while let Some(chunk) = resp.chunk().await? {
+        'read: while let Some(chunk) = self.in_time(resp.chunk()).await? {
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
@@ -1162,6 +1226,99 @@ mod tests {
         assert!(g.chat(&patient).await.is_ok());
     }
 
+    /// A stream that sends `pieces` chunks, one every 60 ms, then hangs or ends.
+    async fn slow_stream(pieces: usize, hangs: bool) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0; 4096]).await;
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            s.write_all(head.as_bytes()).await.unwrap();
+            let piece = r#"data: {"model":"m","choices":[{"delta":{"content":"a"}}]}"#;
+            for _ in 0..pieces {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                s.write_all(format!("{piece}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            s.write_all(b"data: [DONE]\n\n").await.unwrap();
+        });
+        base
+    }
+
+    /// With a timeout of its own, a stream may go on for as long as that,
+    /// past the gateway's, but not go silent for longer than the gateway's.
+    #[tokio::test]
+    async fn a_long_stream_goes_on_while_it_isnt_silent() {
+        let patient = ChatRequest {
+            timeout: Some(Duration::from_secs(20)),
+            ..request()
+        };
+        let g = |base: &str| {
+            Gateway::new(base, SecretString::from("k"), Duration::from_millis(400)).unwrap()
+        };
+        let r = g(&slow_stream(10, false).await)
+            .chat_stream(&patient, &|_| ())
+            .await
+            .unwrap();
+        assert_eq!(r.choices[0].message.content.as_deref(), Some("aaaaaaaaaa"));
+        let r = g(&slow_stream(2, true).await)
+            .chat_stream(&patient, &|_| ())
+            .await;
+        assert!(matches!(r, Err(GatewayError::Stalled)), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_length_is_asked_for_shorter() {
+        let ok = || {
+            (
+                StatusCode::OK,
+                json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}),
+            )
+        };
+        let long = ChatRequest {
+            max_tokens: Some(64),
+            less_tokens: vec![32, 4],
+            ..request()
+        };
+        let too_long = (
+            StatusCode::BAD_REQUEST,
+            json!({"error": {"code": 400, "message": "too long"}}),
+        );
+        let (base, seen) =
+            fake_openrouter_seq(vec![no_zdr_endpoint(), too_long.clone(), ok()]).await;
+        // With no retries to spend: this isn't one.
+        let never = RetryPolicy {
+            max_retries: 0,
+            ..RetryPolicy::default()
+        };
+        gateway(&base).with_retry(never).chat(&long).await.unwrap();
+        let asked: Vec<Value> = seen
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, b)| b["max_tokens"].clone())
+            .collect();
+        assert_eq!(asked, [64, 32, 4]);
+        assert!(seen.0.lock().unwrap()[0].1.get("less_tokens").is_none());
+
+        // Streamed too; and with nothing smaller left, it is the error it is.
+        let broke = (
+            StatusCode::PAYMENT_REQUIRED,
+            json!({"error": {"code": 402, "message": "can only afford 40"}}),
+        );
+        let (base, seen) = fake_openrouter_seq(vec![broke, too_long]).await;
+        let r = gateway(&base).chat_stream(&long, &|_| ()).await;
+        assert!(matches!(r, Err(GatewayError::Upstream { status: 400, .. })));
+        assert_eq!(seen.0.lock().unwrap().len(), 3);
+    }
+
     fn no_zdr_endpoint() -> (StatusCode, Value) {
         (
             StatusCode::NOT_FOUND,
@@ -1180,6 +1337,7 @@ mod tests {
             plugins: Vec::new(),
             cache_control: None,
             timeout: None,
+            less_tokens: Vec::new(),
         }
     }
 
@@ -1574,6 +1732,7 @@ data: [DONE]\n\n";
             plugins: Vec::new(),
             cache_control: None,
             timeout: None,
+            less_tokens: Vec::new(),
         };
         let got = Mutex::new(String::new());
         let r = g

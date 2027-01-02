@@ -17,8 +17,9 @@ pub const TITLE_INSTRUCTIONS: &str = include_str!("prompts/titlePrompt.md");
 const MAX_INPUT_CHARS: usize = 2000;
 /// Room for a few words, plus some for models that think before answering.
 const MAX_TOKENS: u32 = 200;
-/// With a reasoning level set, room to think first: OpenRouter turns the
-/// level into a share of the limit, and some models need 1024 or more.
+/// Room to think first, unless the level is "none" (many models do with no
+/// level set): OpenRouter turns a level into a share of the limit, and some
+/// models need 1024 or more.
 const MAX_TOKENS_REASONING: u32 = 4000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_TITLE_CHARS: usize = 80;
@@ -37,7 +38,7 @@ impl Agent {
     /// nothing usable (its cost still counts).
     pub async fn title(&self, first_message: &str) -> Option<Title> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
-        let thinking = !matches!(self.cfg.title_reasoning.as_deref(), None | Some("none"));
+        let thinking = self.cfg.title_reasoning.as_deref() != Some("none");
         let request = ChatRequest {
             model: self.title_model_id().to_string(),
             messages: vec![Message::system(TITLE_INSTRUCTIONS), Message::user(input)],
@@ -53,6 +54,7 @@ impl Agent {
             plugins: Vec::new(),
             cache_control: None,
             timeout: None,
+            less_tokens: if thinking { vec![MAX_TOKENS] } else { vec![] },
         };
         let response = match tokio::time::timeout(TIMEOUT, self.model.chat(&request)).await {
             Ok(Ok(r)) => r,
@@ -170,7 +172,9 @@ mod tests {
             MAX_INPUT_CHARS
         );
         assert!(seen[0].tools.is_empty());
-        assert_eq!(seen[0].max_tokens, Some(MAX_TOKENS));
+        assert_eq!(seen[0].max_tokens, Some(MAX_TOKENS_REASONING));
+        assert_eq!(seen[0].less_tokens, [MAX_TOKENS]);
+        assert!(seen[0].temperature.is_none());
         assert!(seen[0].reasoning.is_none());
     }
 
