@@ -102,6 +102,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE conversations ADD COLUMN computer INTEGER NOT NULL DEFAULT 0",
     // The memories and skills those chats have.
     crate::memory::COMPUTERS_MIGRATION,
+    // Why a turn that ended `empty` did: JSON of agent::EmptyAnswer.
+    "ALTER TABLE turns ADD COLUMN empty TEXT",
     // The main chat started over by the user (see `compaction::reset`).
     crate::compaction::RESET_MIGRATION,
 ];
@@ -830,8 +832,8 @@ pub fn save_turn(
     tx.execute(
         "INSERT INTO turns (conversation_id, model, stop, started_at, finished_at, model_calls,
                             prompt_tokens, completion_tokens, cost_usd, trace,
-                            cached_tokens, cache_write_tokens, interrupted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                            cached_tokens, cache_write_tokens, interrupted, empty)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             conversation_id,
             model,
@@ -846,6 +848,9 @@ pub fn save_turn(
             turn.usage.cached_tokens as i64,
             turn.usage.cache_write_tokens as i64,
             interrupted,
+            turn.empty
+                .as_ref()
+                .map(|e| serde_json::to_string(e).expect("plain data")),
         ],
     )?;
     let turn_id = tx.last_insert_rowid();
@@ -1057,6 +1062,9 @@ pub struct StoredTurn {
     pub id: i64,
     pub model: String,
     pub stop: String,
+    /// Why, when `stop` is `empty`; not known for turns from before it was kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<crate::agent::EmptyAnswer>,
     pub started_at: i64,
     pub finished_at: i64,
     pub model_calls: i64,
@@ -1179,15 +1187,17 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         .prepare(
             "SELECT id, model, CASE interrupted WHEN 1 THEN 'interrupted' WHEN 2 THEN 'stopped' ELSE stop END, started_at, finished_at, model_calls, prompt_tokens,
                     completion_tokens, cost_usd, trace, cached_tokens, cache_write_tokens, check_id,
-                    wake, wake_text
+                    wake, wake_text, empty
              FROM turns WHERE conversation_id = ?1 ORDER BY id",
         )?
         .query_map([id], |r| {
             let trace: String = r.get(9)?;
+            let empty: Option<String> = r.get(15)?;
             Ok(StoredTurn {
                 id: r.get(0)?,
                 model: r.get(1)?,
                 stop: r.get(2)?,
+                empty: empty.and_then(|e| serde_json::from_str(&e).ok()),
                 started_at: r.get(3)?,
                 finished_at: r.get(4)?,
                 model_calls: r.get(5)?,
@@ -1467,6 +1477,7 @@ mod tests {
             ],
             reply: Some(reply.into()),
             stop: StopReason::Done,
+            empty: None,
             trace: vec![TraceStep {
                 round: 1,
                 call_id: "c1".into(),
@@ -1840,6 +1851,45 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].turns, 2);
         assert!((all[0].cost_usd - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_empty_turn_keeps_why_and_its_reasoning() {
+        let c = db();
+        let why = crate::agent::EmptyAnswer {
+            why: crate::agent::EmptyWhy::Blocked,
+            finish_reason: Some("content_filter".into()),
+            native_finish_reason: Some("refusal".into()),
+            reasoning: Some("Should I?".into()),
+        };
+        let t = Turn {
+            messages: vec![],
+            reply: None,
+            stop: StopReason::Empty,
+            empty: Some(why.clone()),
+            ..turn("", vec![])
+        };
+        let saved = save_turn(
+            &c,
+            None,
+            "Hello?",
+            false,
+            &[],
+            None,
+            "m",
+            1,
+            &t,
+            &plain(),
+            None,
+        )
+        .unwrap();
+        let conv = get(&c, saved.conversation_id).unwrap().unwrap();
+        assert_eq!(conv.turns[0].stop, "empty");
+        assert_eq!(conv.turns[0].empty.as_ref(), Some(&why));
+        // The model never sees it: only the user's message is in the history.
+        let sent = history(&c, saved.conversation_id).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].role, "user");
     }
 
     #[test]

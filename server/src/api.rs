@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::health::{self, HealthError};
 use crate::{
     agent::{
-        Agent, AgentError, EventSink, StopReason, TraceStep, TurnUsage,
+        Agent, AgentError, EmptyAnswer, EmptyWhy, EventSink, StopReason, TraceStep, TurnUsage,
         tools::{Kind, MakeWay, TurnContext, Workspace},
     },
     auth::{self, Computer, Device as PairedDevice, DeviceAuth, PairError},
@@ -1090,6 +1090,9 @@ struct ChatResponse {
     turn_id: i64,
     reply: Option<String>,
     stop: StopReason,
+    /// Why, when `stop` is `empty`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty: Option<EmptyAnswer>,
     /// What the turn added after the user's message (model messages, tool
     /// calls and results), as stored.
     messages: Vec<Message>,
@@ -2536,6 +2539,7 @@ async fn finished(task: TurnTask) -> Result<ChatResponse, ApiError> {
         turn_id: saved.turn_id,
         reply: turn.reply,
         stop: turn.stop,
+        empty: turn.empty,
         messages: turn.messages,
         trace: turn.trace,
         usage: turn.usage,
@@ -2859,7 +2863,7 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
             }
             let outcome = crate::tasks::Outcome {
                 answer: done.reply,
-                stopped: stopped_short(&done.stop).map(str::to_string),
+                stopped: stopped_short(&done.stop, done.empty.as_ref()).map(str::to_string),
                 error: None,
                 tools,
                 changes: done
@@ -2917,10 +2921,14 @@ async fn run_thread(state: &AppState, run: crate::tasks::Run) {
 }
 
 /// Why a turn stopped short, in words for the main chat; None if it finished.
-fn stopped_short(stop: &StopReason) -> Option<&'static str> {
+fn stopped_short(stop: &StopReason, empty: Option<&EmptyAnswer>) -> Option<&'static str> {
     match stop {
         StopReason::Done => None,
-        StopReason::Empty => Some("it answered with nothing"),
+        StopReason::Empty => Some(match empty.map(|e| e.why) {
+            Some(EmptyWhy::Blocked) => "the model or its provider refused to answer",
+            Some(EmptyWhy::Length) => "it ran out of tokens before it answered",
+            Some(EmptyWhy::Unclear) | None => "it answered with nothing",
+        }),
         StopReason::MaxRounds => Some("it reached the most model calls one turn may make"),
         StopReason::Budget => Some("it reached the cost or token budget of one turn"),
         StopReason::Timeout => Some("it ran out of time for one turn"),

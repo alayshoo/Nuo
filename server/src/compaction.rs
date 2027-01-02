@@ -825,6 +825,7 @@ mod tests {
             reply: messages.last().and_then(|m| m.content.clone()),
             messages,
             stop: StopReason::Done,
+            empty: None,
             trace: vec![],
             usage: Default::default(),
             files: vec![],
