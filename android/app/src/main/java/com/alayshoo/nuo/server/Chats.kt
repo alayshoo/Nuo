@@ -451,7 +451,7 @@ class Chats(
     }
 
     /** Whether a message can go now: only to a conversation that is as the server has it. */
-    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced
+    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced && !startingOver
 
     /** The conversation on screen may be behind the server's: a fetch is on its way, or the last one failed. */
     val unsynced: Boolean get() = sync != LedgerSync.Synced
@@ -976,6 +976,9 @@ class Chats(
         return true
     }
 
+    /** The server is being asked to start the main chat over: a message sent meanwhile waits, or it could get there first. */
+    private var startingOver by mutableStateOf(false)
+
     /**
      * The user asked to start the main chat over: Nuo sees nothing said so
      * far from the next message on, while all of it stays on screen. False,
@@ -992,18 +995,28 @@ class Chats(
             else -> null
         }
         if (compactProblem != null || id == null) return false
+        if (startingOver) return true
         fun refused(text: String) {
             if (openId == id) compactProblem = text
         }
+        startingOver = true
         launch({ e ->
+            startingOver = false
+            pump()
             refused(if (e is ServerError && e.code == "conversation_busy") "Nuo is busy in this chat. Reset once it's done." else describe(e))
         }) {
             val reset = backend.reset(id)
-            if (openId != id) return@launch
-            if (reset == null) refused(NothingToReset)
-            else if (resets.none { it.id == reset.id }) resets = resets + reset
-            // Done from elsewhere, or after something Nuo wrote meanwhile: fetched, so its line shows.
-            if (reset == null || exchanges.none { it.turnId == reset.afterTurnId }) resync()
+            startingOver = false
+            if (openId == id) {
+                if (reset == null) refused(NothingToReset)
+                else {
+                    if (resets.none { it.id == reset.id }) resets = resets + reset
+                    compactionError = null
+                }
+                // For the phone's copy to have it too, and anything Nuo wrote meanwhile.
+                resync()
+            }
+            pump()
         }
         return true
     }
@@ -1553,6 +1566,7 @@ class Chats(
         resets = emptyList()
         compactionError = null
         compacting = emptySet()
+        startingOver = false
         compactProblem = null
         earlierCostUsd = 0.0
         sync = LedgerSync.Synced

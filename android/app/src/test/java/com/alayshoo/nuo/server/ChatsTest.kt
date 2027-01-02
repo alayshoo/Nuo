@@ -113,7 +113,7 @@ class ChatsTest {
         override suspend fun keepGoing(id: Long, turn: Long) { wentOn += id }
         /** The conversations asked to start over, and what the server says to it. */
         val startedOver = mutableListOf<Long>()
-        var onReset: (Long) -> Reset? = { null }
+        var onReset: suspend (Long) -> Reset? = { null }
         override suspend fun reset(id: Long): Reset? { startedOver += id; return onReset(id) }
         /** The conversations asked to be summarized, and what the server says to it. */
         val compacted = mutableListOf<Long>()
@@ -158,15 +158,34 @@ class ChatsTest {
         assertTrue(chats.resets.isEmpty())
 
         val reset = Reset(3, said.last().turnId, 0)
-        fake.onReset = { reset }
+        fake.convos[99] = fake.convos.getValue(99).copy(compactionError = CompactionError("a/b", "Cut off."))
+        chats.resync(); settle()
+        assertTrue(chats.compactionError != null)
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fake.onReset = { asked.await(); fake.convos[99] = fake.convos.getValue(99).copy(resets = listOf(reset), compactionError = null); reset }
+        val before = fake.chats
         assertTrue(chats.startOver()); settle()
+        asked.complete(Unit); settle()
         assertNull(chats.compactProblem)
         assertEquals(listOf(reset), chats.resets)
+        assertNull(chats.compactionError)
         assertEquals(said, chats.exchanges)
+        assertEquals(before, fake.chats)
         // Once is enough: the server isn't asked again.
         assertFalse(chats.startOver())
         assertEquals(Chats.NothingToReset, chats.compactProblem)
         assertEquals(listOf(99L, 99L), fake.startedOver)
+
+        // A message sent right behind one waits for it, so Nuo reads it afresh.
+        assertTrue(chats.send("More")); settle()
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fake.onReset = { slow.await(); Reset(4, chats.exchanges.last().turnId, 0) }
+        assertTrue(chats.startOver())
+        assertTrue(chats.send("Afresh")); settle()
+        assertEquals(before + 1, fake.chats)
+        slow.complete(Unit); settle(); settle()
+        assertEquals(before + 2, fake.chats)
+        assertEquals("Afresh", chats.exchanges.last().message)
     }
 
     /** Asked for, the summary is watched until the server has it; one that never came is said, and so is nothing to summarize. */
