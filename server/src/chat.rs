@@ -104,6 +104,8 @@ pub const MIGRATIONS: &[&str] = &[
     crate::memory::COMPUTERS_MIGRATION,
     // Why a turn that ended `empty` did: JSON of agent::EmptyAnswer.
     "ALTER TABLE turns ADD COLUMN empty TEXT",
+    // The main chat started over by the user (see `compaction::reset`).
+    crate::compaction::RESET_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "
@@ -390,6 +392,7 @@ fn tool_calls_column(
 /// A compacted conversation starts at its latest checkpoint instead: the
 /// messages it summarizes are left out, and its text goes before the first
 /// message kept (a user message), so roles still alternate as they did.
+/// One the user reset has only the messages since.
 pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
     let checkpoint = crate::compaction::latest(conn, id)?;
     let after = checkpoint.as_ref().map_or(0, |c| c.through_message_id);
@@ -397,7 +400,7 @@ pub fn history(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Message>> {
         .into_iter()
         .map(|(_, m)| m)
         .collect();
-    if let Some(c) = checkpoint {
+    if let Some(c) = checkpoint.filter(|c| !c.checkpoint.is_empty()) {
         match messages.first_mut() {
             Some(first) if first.role == "user" => {
                 let rest = first.content.take().unwrap_or_default();
@@ -514,15 +517,15 @@ pub const INTERRUPTED: &str = "[This message came while you were still working o
 pub const STOPPED: &str = "[The user stopped you while you were working on the message before this one. What you had done and written so far is above; it may break off midway. Don't pick that work up again unless this message asks for it.]";
 
 /// The note for a message whose last turn ended early, for it or because
-/// the user stopped it; None if that turn ran to its end. A check or a
-/// report may have come between.
+/// the user stopped it; None if that turn ran to its end, or the chat was
+/// reset after it. A check or a report may have come between.
 pub fn cut_short(conn: &Connection, id: i64) -> rusqlite::Result<Option<&'static str>> {
     let how: Option<i64> = conn
         .query_row(
             "SELECT interrupted FROM turns
-             WHERE conversation_id = ?1 AND check_id IS NULL AND wake IS NULL
+             WHERE conversation_id = ?1 AND id > ?2 AND check_id IS NULL AND wake IS NULL
              ORDER BY id DESC LIMIT 1",
-            [id],
+            [id, crate::compaction::reset_turn(conn, id)?],
             |r| r.get(0),
         )
         .optional()?;
@@ -648,8 +651,9 @@ pub fn loaded_skills(
 
 /// The conversation's files for the next turn: the newest version of each
 /// name, newest first, as many as fit in `budget` bytes, plus the names of
-/// those that don't. Sizes are checked before any bytes are read, so a long
-/// conversation costs no more memory than the budget.
+/// those that don't. Those from before it was last reset aren't among them.
+/// Sizes are checked before any bytes are read, so a long conversation costs
+/// no more memory than the budget.
 pub fn earlier_files(
     conn: &Connection,
     id: i64,
@@ -682,11 +686,13 @@ pub fn earlier_file_ids(
 ) -> rusqlite::Result<(Vec<(String, i64)>, Vec<String>)> {
     let mut stmt = conn.prepare(
         "SELECT id, name, length(bytes) FROM files WHERE id IN
-           (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
+           (SELECT max(id) FROM files WHERE conversation_id = ?1 AND turn_id > ?2 GROUP BY name)
          ORDER BY id DESC",
     )?;
     let candidates: Vec<(i64, String, i64)> = stmt
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([id, crate::compaction::reset_turn(conn, id)?], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let mut used = 0;
     let mut files = Vec::new();
@@ -1120,6 +1126,9 @@ pub struct Conversation {
     /// Times its start was summarized, oldest first: the model sees the
     /// latest summary and the messages after its `through_message_id`.
     pub compactions: Vec<crate::compaction::Compaction>,
+    /// Times the user reset it, oldest first: the model sees only the turns
+    /// after the latest.
+    pub resets: Vec<crate::compaction::Reset>,
     /// The scheduled checks its turns ran (each turn's `check_id`), finished
     /// ones included: what each was for.
     pub checks: Vec<crate::checks::Check>,
@@ -1243,6 +1252,7 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Conversation>>
         skill_changes: crate::user_skills::changes_in_conversation(conn, id)?,
         checks: crate::checks::ran_in(conn, id)?,
         compactions: crate::compaction::of_conversation(conn, id)?,
+        resets: crate::compaction::resets(conn, id)?,
     }))
 }
 

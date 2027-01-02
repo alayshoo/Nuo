@@ -842,6 +842,16 @@ class DemoChats(
         return true
     }
 
+    override suspend fun reset(id: Long): Reset? {
+        val c = conversations.getValue(id)
+        val last = c.exchanges.lastOrNull()?.turnId ?: return null
+        if (c.resets.lastOrNull()?.afterTurnId == last) return null
+        // Numbered along with the summaries.
+        val reset = Reset(1L + maxOf(c.compactions.maxOfOrNull { it.id } ?: 0L, c.resets.maxOfOrNull { it.id } ?: 0L), last, System.currentTimeMillis())
+        conversations[id] = c.copy(resets = c.resets + reset)
+        return reset
+    }
+
     override suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment>, dictated: Boolean): ChatReply {
         hold?.await() ?: delay(replyDelayMs)
         val stopped = cut.also { cut = false }
@@ -856,7 +866,7 @@ class DemoChats(
             dictated = dictated,
         )
         val before = conversations[id]
-        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange, before?.compactions.orEmpty(), main = id == MAIN_ID)
+        conversations[id] = Conversation(id, before?.title ?: message.take(40), before?.exchanges.orEmpty() + exchange, before?.compactions.orEmpty(), main = id == MAIN_ID, resets = before?.resets.orEmpty())
         summaries.removeAll { it.id == id }
         summaries += ConversationSummary(id, conversations.getValue(id).title, before?.let { now } ?: now, System.currentTimeMillis(), conversations.getValue(id).exchanges.size, 0.0, main = id == MAIN_ID)
         val compacting = compactNext.also { compactNext = false }

@@ -68,6 +68,20 @@ class ChatJsonTest {
         assertEquals(listOf("ut10", "nt10", "s7", "ut11", "nt11", "summarizing"), turns.map { it.key })
     }
 
+    @Test fun readsWhereTheChatWasStartedOver() {
+        fun read(id: Int) = ChatJson.conversation(ChatJson.parse(conversation.removeSuffix("}") +
+            """, "compactions": [{"id": $id, "through_message_id": 4, "summary": "S", "model": "m", "cost_usd": 0.5, "created_at": 5}],
+                "resets": [{"id": 8, "after_turn_id": 10, "created_at": 6}]}"""))
+        fun keys(c: Conversation) = com.alayshoo.nuo.ui.chat.turns(c.exchanges, null, compactions = c.compactions, resets = c.resets).map { it.key }
+        assertEquals(listOf(Reset(8, 10, 6)), read(7).resets)
+        // Nuo doesn't read a summary from before it any more, only one made since.
+        assertEquals(listOf("ut10", "nt10", "r8", "ut11", "nt11"), keys(read(7)))
+        assertTrue("s9" in keys(read(9)))
+
+        assertEquals(Reset(8, 10, 6), ChatJson.reset(ChatJson.parse("""{"reset": {"id": 8, "after_turn_id": 10, "created_at": 6}}""")))
+        assertEquals(null, ChatJson.reset(ChatJson.parse("""{"reset": null}""")))
+    }
+
     @Test fun anEmptyAnswerSaysWhyAndKeepsItsReasoning() {
         fun nuo(empty: String) = com.alayshoo.nuo.ui.chat.turns(listOf(ChatJson.reply(ChatJson.parse("""
             {"conversation_id": 4, "turn_id": 12, "reply": null, "stop": "empty", "messages": [], "trace": [], "usage": {"cost_usd": 0}$empty}

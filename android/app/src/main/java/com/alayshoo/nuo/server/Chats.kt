@@ -41,6 +41,11 @@ interface ChatBackend {
      * summarize yet. The conversation says when it's done. A server from before it has no such thing.
      */
     suspend fun compact(id: Long): Boolean = throw ServerError(404, "not_found", null)
+    /**
+     * Starts the main chat [id] over: from the next message on, Nuo sees nothing said before. Null when
+     * nothing was said since the last time. A server from before it has no such thing.
+     */
+    suspend fun reset(id: Long): Reset? = throw ServerError(404, "not_found", null)
     /** One turn; [dictated] says the person spoke [message] rather than typed it. */
     suspend fun chat(conversationId: Long?, message: String, attachments: List<Attachment> = emptyList(), dictated: Boolean = false): ChatReply
     /** [chat], telling [onEvent] what Nuo does as it does it. Without streaming, nothing is told until the end. */
@@ -265,6 +270,10 @@ class Chats(
     var compactions: List<Compaction> by mutableStateOf(emptyList())
         private set
 
+    /** The times the conversation on screen was started over, oldest first. */
+    var resets: List<Reset> by mutableStateOf(emptyList())
+        private set
+
     /** What turns before [exchanges] cost, while only the last ones, kept on the phone, are on screen. */
     var earlierCostUsd by mutableStateOf(0.0)
         private set
@@ -442,7 +451,7 @@ class Chats(
     }
 
     /** Whether a message can go now: only to a conversation that is as the server has it. */
-    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced
+    val canSend: Boolean get() = !answering && !opening && openError == null && !unsynced && !startingOver
 
     /** The conversation on screen may be behind the server's: a fetch is on its way, or the last one failed. */
     val unsynced: Boolean get() = sync != LedgerSync.Synced
@@ -695,6 +704,7 @@ class Chats(
                     calendarAfter(newIn(c))
                     exchanges = merge(c.exchanges, exchanges)
                     compactions = c.compactions
+                    resets = c.resets
                     compactionError = c.compactionError
                     if (c.compacting) summarizing(c.id)
                     read(written.id, c.exchanges.lastOrNull()?.turnId)
@@ -803,6 +813,7 @@ class Chats(
         openTaskId = taskId
         exchanges = emptyList()
         compactions = emptyList()
+        resets = emptyList()
         compactionError = null
         compactProblem = null
         earlierCostUsd = 0.0
@@ -874,6 +885,7 @@ class Chats(
         calendarAfter(newIn(c))
         exchanges = merge(c.exchanges, exchanges)
         compactions = c.compactions
+        resets = c.resets
         compactionError = c.compactionError
         earlierCostUsd = c.earlierCostUsd
     }
@@ -931,7 +943,7 @@ class Chats(
         openId?.let { open(it) } ?: openMain()
     }
 
-    /** Why [compact] couldn't be asked for, for the screen to say; cleared by the next, or by leaving the chat. */
+    /** Why [compact] or [startOver] couldn't be asked for, for the screen to say; cleared by the next, or by leaving the chat. */
     var compactProblem: String? by mutableStateOf(null)
 
     /**
@@ -960,6 +972,51 @@ class Chats(
             }
         }) {
             if (backend.compact(id)) summarizing(id) else refused(NothingToSummarize)
+        }
+        return true
+    }
+
+    /** The server is being asked to start the main chat over: a message sent meanwhile waits, or it could get there first. */
+    private var startingOver by mutableStateOf(false)
+
+    /**
+     * The user asked to start the main chat over: Nuo sees nothing said so
+     * far from the next message on, while all of it stays on screen. False,
+     * with [compactProblem] saying why, if it can't be asked for as things are.
+     */
+    fun startOver(): Boolean {
+        val id = openId
+        compactProblem = when {
+            !onMain && !blankMain -> OnlyMainStartsOver
+            opening || openError != null || unsynced -> "This chat can be reset once it's synced."
+            exchanges.isEmpty() || resets.lastOrNull()?.afterTurnId == exchanges.last().turnId -> NothingToReset
+            pendingHere?.let { it.error == null || it.lost } == true || queuedHere.isNotEmpty() -> "Nuo is still answering. Reset once it's done."
+            compactingHere -> "Earlier messages are being summarized. Reset once that's done."
+            else -> null
+        }
+        if (compactProblem != null || id == null) return false
+        if (startingOver) return true
+        fun refused(text: String) {
+            if (openId == id) compactProblem = text
+        }
+        startingOver = true
+        launch({ e ->
+            startingOver = false
+            pump()
+            refused(if (e is ServerError && e.code == "conversation_busy") "Nuo is busy in this chat. Reset once it's done." else describe(e))
+        }) {
+            val reset = backend.reset(id)
+            startingOver = false
+            if (openId == id) {
+                if (reset == null) refused(NothingToReset)
+                else {
+                    if (resets.none { it.id == reset.id }) resets = resets + reset
+                    compactionError = null
+                }
+                // For the phone's copy to have it too, and anything Nuo wrote meanwhile.
+                resync()
+            }
+            pump()
         }
         return true
     }
@@ -1506,8 +1563,10 @@ class Chats(
         openTaskId = null
         exchanges = emptyList()
         compactions = emptyList()
+        resets = emptyList()
         compactionError = null
         compacting = emptySet()
+        startingOver = false
         compactProblem = null
         earlierCostUsd = 0.0
         sync = LedgerSync.Synced
@@ -1596,6 +1655,7 @@ class Chats(
             openTaskId = c.taskId
             exchanges = merge(c.exchanges, exchanges)
             compactions = c.compactions
+            resets = c.resets
             compactionError = c.compactionError
             if (c.compacting) summarizing(id)
         }
@@ -1783,6 +1843,10 @@ class Chats(
         const val Corrected = "Nuo has corrected this proposal. Review the new version."
 
         const val NothingToSummarize = "There's nothing to summarize yet: the latest answer always stays as it is."
+
+        const val NothingToReset = "There's nothing to reset: Nuo already starts fresh from here."
+
+        const val OnlyMainStartsOver = "Only the main chat can be reset. Here, start a new chat instead."
 
         const val NoWords = "Nuo didn't catch any words in that recording."
 

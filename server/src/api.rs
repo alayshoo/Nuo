@@ -324,6 +324,7 @@ pub fn router(state: AppState) -> Router {
             post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
         )
         .route("/v1/main", get(get_main))
+        .route("/v1/conversations/{id}/reset", post(reset_now))
         .route("/v1/conversations/search", get(search_conversations))
         .route("/v1/conversations/{id}/files/{file_id}", get(get_file))
         .route("/v1/conversations/{id}/read", post(mark_read))
@@ -1963,6 +1964,43 @@ async fn compact_now(
     Ok(Json(CompactResponse { compacting: true }))
 }
 
+#[derive(Serialize)]
+struct ResetResponse {
+    /// Null when nothing was said since the last one, or at all.
+    reset: Option<crate::compaction::Reset>,
+}
+
+/// The user started the main chat over (`/reset` in the app): from the next
+/// message on, Nuo sees nothing said before. Side chats have no need of it:
+/// a new one is as fresh.
+async fn reset_now(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<ResetResponse>, ApiError> {
+    // Marked, so a message sent right after it waits rather than being
+    // refused. Not while one is being summarized, whose mark that is.
+    let busy = Busy::acquire(&state, id)?;
+    let marked = Compacting::mark(&state, id);
+    let reset = chat_db(&state, move |c| {
+        if !chat::exists(c, id)? {
+            return Ok(Err(ApiError::ConversationNotFound));
+        }
+        if !chat::is_main(c, id)? {
+            return Ok(Err(ApiError::BadRequest));
+        }
+        crate::compaction::reset(c, id).map(Ok)
+    })
+    .await;
+    if matches!(reset, Ok(Ok(Some(_)))) {
+        state.compaction_errors.lock().unwrap().remove(&id);
+        tracing::info!(conversation = id, "reset");
+    }
+    // Free before unmarked, so a message waiting on it goes.
+    drop(busy);
+    drop(marked);
+    Ok(Json(ResetResponse { reset: reset?? }))
+}
+
 /// One agent turn in a stored conversation. Needs every vault unlocked: the
 /// conversation lives in the chat vault and the agent's tools read the rest.
 async fn chat(
@@ -2216,7 +2254,7 @@ async fn start_turn_for(
                         },
                         chat::file_names(c, id)?,
                         chat::frozen(c, id)?,
-                        crate::proposals::of_conversation(c, id)?,
+                        crate::proposals::since_reset(c, id)?,
                         Some(chat::created_at(c, id)?),
                     )))
                 })

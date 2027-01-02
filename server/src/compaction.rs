@@ -32,6 +32,10 @@
 //! What the model knows (`notes::Known`) becomes what the new prompt and
 //! the checkpoint told it, so the notes of later turns say what changed
 //! since.
+//!
+//! The user can also [`reset`] the main chat: as a compaction, but with
+//! nothing in the messages' place. The next turn is then sent what a new
+//! conversation's first one is, while the app still shows every message.
 
 use std::collections::HashMap;
 
@@ -65,6 +69,10 @@ CREATE TABLE compactions (
 CREATE INDEX compactions_conversation ON compactions(conversation_id, id);
 ";
 
+/// A reset is stored as a compaction with no summary and no checkpoint.
+pub const RESET_MIGRATION: &str =
+    "ALTER TABLE compactions ADD COLUMN reset INTEGER NOT NULL DEFAULT 0";
+
 /// Turns kept word for word if they fit in half the threshold.
 pub const MIN_TAIL_TURNS: usize = 3;
 /// A rough count, for sizes no provider has reported: about four
@@ -82,7 +90,8 @@ const TOOL_ARGUMENTS_CHARS: usize = 500;
 /// the first part are left out.
 const TRANSCRIPT_CHARS: usize = 400_000;
 
-/// The latest compaction of a conversation.
+/// The latest compaction of a conversation; its texts are empty if it was
+/// reset since.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checkpoint {
     pub through_message_id: i64,
@@ -126,7 +135,7 @@ pub fn of_conversation(
 ) -> rusqlite::Result<Vec<Compaction>> {
     conn.prepare(
         "SELECT id, through_message_id, summary, model, cost_usd, created_at FROM compactions
-         WHERE conversation_id = ?1 ORDER BY id",
+         WHERE conversation_id = ?1 AND NOT reset ORDER BY id",
     )?
     .query_map([conversation_id], |r| {
         Ok(Compaction {
@@ -139,6 +148,76 @@ pub fn of_conversation(
         })
     })?
     .collect()
+}
+
+/// A time the user reset a conversation, for the app.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reset {
+    /// Numbered with the compactions: one with a lower id came before it.
+    pub id: i64,
+    /// The model no longer sees this turn or those before it (the app shows
+    /// a divider after it).
+    pub after_turn_id: i64,
+    pub created_at: i64,
+}
+
+/// A conversation's resets, oldest first.
+pub fn resets(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Vec<Reset>> {
+    conn.prepare(
+        "SELECT r.id, m.turn_id, r.created_at
+         FROM compactions r JOIN messages m ON m.id = r.through_message_id
+         WHERE r.conversation_id = ?1 AND r.reset ORDER BY r.id",
+    )?
+    .query_map([conversation_id], |r| {
+        Ok(Reset {
+            id: r.get(0)?,
+            after_turn_id: r.get(1)?,
+            created_at: r.get(2)?,
+        })
+    })?
+    .collect()
+}
+
+/// The last turn before the conversation's latest reset; 0 if it never was.
+/// Nothing from that turn or earlier ones reaches the model.
+pub fn reset_turn(conn: &Connection, conversation_id: i64) -> rusqlite::Result<i64> {
+    Ok(resets(conn, conversation_id)?
+        .last()
+        .map_or(0, |r| r.after_turn_id))
+}
+
+/// Have the model start over in a conversation, as if it were new: the
+/// messages so far, with their files, proposals and loaded skills, are no
+/// longer sent to it, and its next turn renders a new system prompt. All of
+/// it stays stored, and shown. None if there is nothing since the last reset.
+pub fn reset(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Option<Reset>> {
+    let tx = conn.unchecked_transaction()?;
+    let through = latest(&tx, conversation_id)?.map_or(0, |c| c.through_message_id);
+    let last: Option<i64> = tx.query_row(
+        "SELECT MAX(id) FROM messages WHERE conversation_id = ?1 AND id > ?2",
+        [conversation_id, through],
+        |r| r.get(0),
+    )?;
+    let Some(last) = last else {
+        return Ok(None);
+    };
+    tx.execute(
+        "INSERT INTO compactions (conversation_id, through_message_id, summary, checkpoint, model,
+                                  prompt_tokens, completion_tokens, cost_usd, created_at, reset)
+         VALUES (?1, ?2, '', '', '', 0, 0, 0, ?3, 1)",
+        params![conversation_id, last, chrono::Utc::now().timestamp_millis()],
+    )?;
+    tx.execute(
+        "DELETE FROM conversation_skills WHERE conversation_id = ?1",
+        [conversation_id],
+    )?;
+    tx.execute(
+        "UPDATE conversations SET system_prompt = NULL, known = NULL WHERE id = ?1",
+        [conversation_id],
+    )?;
+    let reset = resets(&tx, conversation_id)?.pop();
+    tx.commit()?;
+    Ok(reset)
 }
 
 /// What a compaction folds in, for the summarizer.
@@ -183,7 +262,8 @@ pub fn plan(
     let folded = &messages[..cut];
     Ok(Some(Plan {
         conversation_id,
-        previous_summary: previous.map(|c| c.summary),
+        // A reset left none.
+        previous_summary: previous.map(|c| c.summary).filter(|s| !s.is_empty()),
         previous_through,
         transcript: transcript(folded, &times, zone),
         through_message_id: folded.last().map_or(previous_through, |(id, _)| *id),
@@ -348,7 +428,7 @@ pub fn finish(
     let kind = crate::chat::kind(&tx, id)?;
     let memories = crate::memory::list_in(&tx, kind.reach())?;
     let user_skills = crate::user_skills::list_in(&tx, kind.reach())?;
-    let proposals = crate::proposals::of_conversation(&tx, id)?;
+    let proposals = crate::proposals::since_reset(&tx, id)?;
     let known = crate::chat::frozen(&tx, id)?
         .map(|(_, k)| k)
         .unwrap_or_default();
@@ -610,15 +690,15 @@ fn uses(conn: &Connection, id: i64) -> rusqlite::Result<HashMap<Use, i64>> {
     Ok(out)
 }
 
-/// The newest version of each of the conversation's files, oldest first,
-/// as the checkpoint lists them.
+/// The newest version of each of the conversation's files (since it was last
+/// reset), oldest first, as the checkpoint lists them.
 fn files(conn: &Connection, id: i64, zone: crate::clock::Zone) -> rusqlite::Result<Vec<String>> {
     conn.prepare(
         "SELECT name, length(bytes), uploaded, created_at FROM files WHERE id IN
-           (SELECT max(id) FROM files WHERE conversation_id = ?1 GROUP BY name)
+           (SELECT max(id) FROM files WHERE conversation_id = ?1 AND turn_id > ?2 GROUP BY name)
          ORDER BY id",
     )?
-    .query_map([id], |r| {
+    .query_map([id, reset_turn(conn, id)?], |r| {
         let (name, size, uploaded, at): (String, i64, bool, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
         Ok(format!(
@@ -1175,6 +1255,77 @@ mod tests {
         let first = history(&c, id).unwrap()[0].content.clone().unwrap();
         assert!(!first.contains("line 9"), "{first}");
         assert!(!first.contains("### Memory 2"), "{first}");
+    }
+
+    /// After a reset the model gets what it would in a new conversation,
+    /// though all of it stays stored; a later compaction starts from there.
+    #[test]
+    fn a_reset_leaves_the_model_nothing_from_before() {
+        let c = db();
+        let (id, _, _) = long_conversation(&c);
+        let last_turn = |c: &Connection| -> i64 {
+            c.query_row("SELECT MAX(id) FROM turns", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = last_turn(&c);
+        let stored = crate::chat::get(&c, id).unwrap().unwrap().messages.len();
+        let plan1 = plan(&c, id, 40, Default::default()).unwrap().unwrap();
+        let made = summary("## What the user wants\nA budget.");
+        assert!(finish(&c, &plan1, &made, &cx(&[], 10_000)).unwrap());
+        c.execute("UPDATE turns SET interrupted = 1 WHERE id = ?1", [before])
+            .unwrap();
+        c.execute(
+            "INSERT INTO files (conversation_id, turn_id, name, media_type, bytes, created_at)
+             VALUES (?1, ?2, 'old.csv', 'text/csv', X'61', 0)",
+            [id, before],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO proposals (conversation_id, turn_id, call_id, summary, changes, view, status, created_at)
+             VALUES (?1, ?2, 'c', 'Add rent', '[]', '{}', 'pending', 0)",
+            [id, before],
+        )
+        .unwrap();
+        assert!(crate::chat::cut_short(&c, id).unwrap().is_some());
+
+        let r = reset(&c, id).unwrap().unwrap();
+        assert_eq!(r.after_turn_id, before);
+        assert!(history(&c, id).unwrap().is_empty());
+        assert!(crate::chat::frozen(&c, id).unwrap().is_none());
+        assert!(crate::chat::loaded_skills(&c, id).unwrap().is_empty());
+        assert!(crate::chat::cut_short(&c, id).unwrap().is_none());
+        assert_eq!(
+            crate::chat::earlier_file_ids(&c, id, usize::MAX).unwrap(),
+            (vec![], vec![])
+        );
+        assert!(crate::proposals::since_reset(&c, id).unwrap().is_empty());
+        // Nothing said since: once is enough.
+        assert_eq!(reset(&c, id).unwrap(), None);
+        // The app still has it all, the summary from before included.
+        let all = crate::chat::get(&c, id).unwrap().unwrap();
+        assert_eq!(all.messages.len(), stored);
+        assert_eq!(all.resets, [r]);
+        assert_eq!(all.compactions.len(), 1);
+        assert_eq!((all.files.len(), all.proposals.len()), (1, 1));
+
+        for m in ["Hello", "How are you?"] {
+            chat(&c, Some(id), m, turn(vec![said("Fine.")], vec![], &[]));
+        }
+        let sent = history(&c, id).unwrap();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].content.as_deref(), Some("Hello"));
+
+        let plan2 = plan(&c, id, 0, Default::default()).unwrap().unwrap();
+        assert_eq!(plan2.previous_summary, None);
+        assert!(!plan2.transcript.contains("budget"), "{}", plan2.transcript);
+        let made = summary("## What the user wants\nA chat.");
+        assert!(finish(&c, &plan2, &made, &cx(&[], 10_000)).unwrap());
+        let first = history(&c, id).unwrap()[0].content.clone().unwrap();
+        assert!(first.contains("A chat."), "{first}");
+        for gone in ["old.csv", "Add rent", "A budget.", "biggest category"] {
+            assert!(!first.contains(gone), "{gone}: {first}");
+        }
+        assert!(reset(&c, id).unwrap().is_some());
     }
 
     /// Decided while the summary was being written: the checkpoint is where

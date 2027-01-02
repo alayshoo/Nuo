@@ -318,6 +318,14 @@ pub fn of_conversation(conn: &Connection, conversation_id: i64) -> rusqlite::Res
         .collect()
 }
 
+/// Those the model knows of: made since the conversation was last reset.
+pub fn since_reset(conn: &Connection, conversation_id: i64) -> rusqlite::Result<Vec<Proposal>> {
+    let after = crate::compaction::reset_turn(conn, conversation_id)?;
+    let mut proposals = of_conversation(conn, conversation_id)?;
+    proposals.retain(|p| p.turn_id > after);
+    Ok(proposals)
+}
+
 /// Every proposal not yet settled, oldest first.
 pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<Proposal>> {
     conn.prepare(&format!(

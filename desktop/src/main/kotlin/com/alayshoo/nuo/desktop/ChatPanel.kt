@@ -342,6 +342,8 @@ private fun Conversation(chats: Chats, place: Reading, onReview: (Proposal) -> U
                 is Turn.SummaryFailed -> SummaryFailed(turn.error)
                 // Nuo starts nothing on its own in these chats.
                 is Turn.Check, is Turn.Wake -> {}
+                // Nor is the main chat here, the only one started over.
+                is Turn.StartedOver -> {}
             }
         }
     }
@@ -482,6 +484,8 @@ private fun Composer(chats: Chats, asked: Int) {
     fun send() {
         val went = when (ChatCommand.of(text.text)) {
             ChatCommand.Compact -> chats.compact()
+            // Only the main chat's, which isn't here: it says so.
+            ChatCommand.Reset -> chats.startOver()
             null -> chats.send(text.text)
         }
         if (went) { chats.draft = ""; text = TextFieldValue("") }

@@ -91,6 +91,7 @@ class KeptChats(val list: JsonArray? = null, val chats: List<KeptChat> = emptyLi
             out["messages"] = JsonArray(kept)
             out["turns"] = JsonArray(rows("turns").filter { it.long("id") in last })
             out["compactions"] = JsonArray(summaries)
+            if ("resets" in json) out["resets"] = JsonArray(rows("resets").filter { it.longOrNull("after_turn_id") in last })
             for (key in listOf("files", "memory_changes", "skill_changes", "proposals")) {
                 if (key in json) out[key] = JsonArray(rows(key).filter { it.longOrNull("turn_id") in last })
             }

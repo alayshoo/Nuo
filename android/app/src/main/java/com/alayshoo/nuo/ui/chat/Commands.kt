@@ -47,17 +47,21 @@ import com.alayshoo.nuo.R
  * the box, does something to the chat instead of being said to Nuo. A new
  * one goes here, and in ChatScreen, where each is run.
  */
-enum class ChatCommand(val word: String, val about: String, val icon: Int) {
-    Compact("/compact", "Summarize the earlier messages in this chat", R.drawable.ic_summary);
+enum class ChatCommand(val word: String, val about: String, val icon: Int, val mainOnly: Boolean = false) {
+    Compact("/compact", "Summarize the earlier messages in this chat", R.drawable.ic_summary),
+    Reset("/reset", "Start over: Nuo no longer sees the messages above", R.drawable.ic_refresh, mainOnly = true);
 
     companion object {
         /** The command [text] is, if it is one and nothing else. */
         fun of(text: String): ChatCommand? = text.trim().let { t -> entries.firstOrNull { it.word.equals(t, ignoreCase = true) } }
 
-        /** The commands [text] may be the start of: all of them for a lone slash, none once one is written out. */
-        fun startingWith(text: String): List<ChatCommand> =
+        /**
+         * The commands [text] may be the start of: all of them for a lone slash, none once one is written out.
+         * Those only for the [main] chat are listed only there.
+         */
+        fun startingWith(text: String, main: Boolean): List<ChatCommand> =
             if (!text.startsWith("/") || of(text) != null) emptyList()
-            else entries.filter { it.word.startsWith(text, ignoreCase = true) }
+            else entries.filter { (main || !it.mainOnly) && it.word.startsWith(text, ignoreCase = true) }
     }
 }
 
@@ -67,8 +71,8 @@ enum class ChatCommand(val word: String, val about: String, val icon: Int) {
  * doesn't move as it comes and goes, and no focus, so the keyboard stays.
  */
 @Composable
-internal fun CommandMenu(typed: String, onPick: (ChatCommand) -> Unit, modifier: Modifier = Modifier) {
-    val found = ChatCommand.startingWith(typed)
+internal fun CommandMenu(typed: String, onPick: (ChatCommand) -> Unit, modifier: Modifier = Modifier, main: Boolean = false) {
+    val found = ChatCommand.startingWith(typed, main)
     // What it last had, while it fades out.
     val last = remember { arrayOf<Pair<String, List<ChatCommand>>>("" to emptyList()) }
     if (found.isNotEmpty()) last[0] = typed to found
