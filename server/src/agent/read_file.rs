@@ -111,6 +111,7 @@ impl ReadFile {
             plugins,
             cache_control: None,
             timeout: None,
+            less_tokens: Vec::new(),
         }
     }
 
