@@ -517,12 +517,12 @@ impl Agent {
             })
     }
 
-    /// The user's time zone (see `clock`).
     /// The longest a turn may run.
     pub fn max_turn(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.cfg.max_turn_secs)
     }
 
+    /// The user's time zone (see `clock`).
     pub fn zone(&self) -> crate::clock::Zone {
         self.cfg.zone
     }
@@ -698,7 +698,11 @@ impl Agent {
                 messages.push(Message::user(rounds_note(round, self.cfg.max_rounds)));
             }
             round += 1;
-            let (max_tokens, less_tokens) = self.max_tokens(more_room);
+            let (max_tokens, mut less_tokens) = self.max_tokens(more_room);
+            if asking_again && more_room {
+                // Less than this has just run out.
+                less_tokens.clear();
+            }
             let request = ChatRequest {
                 model: self.model_id.clone(),
                 messages: messages.clone(),
@@ -811,7 +815,12 @@ impl Agent {
                     choice.native_finish_reason,
                     message.reasoning,
                 );
-                let again = e.why != EmptyWhy::Blocked
+                let may_help = match e.why {
+                    EmptyWhy::Blocked => false,
+                    EmptyWhy::Length => self.max_tokens(true).0 > max_tokens,
+                    EmptyWhy::Unclear => true,
+                };
+                let again = may_help
                     && retried.is_none()
                     && round < self.cfg.max_rounds
                     && !over_budget(&usage)
@@ -1850,10 +1859,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(turn.reply.as_deref(), Some("3"));
-        let seen = model.seen.lock().unwrap();
-        // And keeps it for the rest of the turn.
-        let asked: Vec<_> = seen.iter().map(|r| r.max_tokens.unwrap()).collect();
-        assert_eq!(asked, [MAX_TOKENS_ROOM, MAX_TOKENS_MORE, MAX_TOKENS_MORE]);
+        {
+            let seen = model.seen.lock().unwrap();
+            // And keeps it for the rest of the turn.
+            let asked: Vec<_> = seen.iter().map(|r| r.max_tokens.unwrap()).collect();
+            assert_eq!(asked, [MAX_TOKENS_ROOM, MAX_TOKENS_MORE, MAX_TOKENS_MORE]);
+            // The second try is for more or nothing; what follows takes what it can get.
+            assert!(seen[1].less_tokens.is_empty());
+            assert!(!seen[2].less_tokens.is_empty());
+        }
+
+        // With no more to give, it would only run out again.
+        let model = Scripted::new(vec![nothing(json!("length"), Value::Null, Value::Null)]);
+        let cfg = AgentConfig {
+            max_tokens: MAX_TOKENS_MORE,
+            ..AgentConfig::default()
+        };
+        let turn = agent(model.clone(), cfg)
+            .run_turn(history(), Workspace::default())
+            .await
+            .unwrap();
+        assert_eq!(turn.empty.unwrap().why, EmptyWhy::Length);
+        assert_eq!(model.seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -523,7 +523,8 @@ impl Gateway {
     /// Send a chat request, retrying temporary failures (see module docs).
     pub async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, GatewayError> {
         let mut retry = 0;
-        let mut request = Cow::Borrowed(request);
+        let asked = request;
+        let mut request = Cow::Borrowed(asked);
         loop {
             let result = self.chat_once(&request).await;
             if let Some(smaller) = result.as_ref().err().and_then(|e| request.smaller(e)) {
@@ -543,6 +544,8 @@ impl Gateway {
                         "llm call failed, retrying"
                     );
                     tokio::time::sleep(delay).await;
+                    // It wasn't the length, then: that is asked for again.
+                    request = Cow::Borrowed(asked);
                 }
                 result => return result,
             }
@@ -758,7 +761,8 @@ impl Gateway {
         on_text: OnText<'_>,
     ) -> Result<ChatResponse, GatewayError> {
         let mut retry = 0;
-        let mut request = Cow::Borrowed(request);
+        let asked = request;
+        let mut request = Cow::Borrowed(asked);
         loop {
             let sent = std::sync::atomic::AtomicBool::new(false);
             let counted = |t: Streamed<'_>| {
@@ -789,6 +793,8 @@ impl Gateway {
                         "llm call failed, retrying"
                     );
                     tokio::time::sleep(delay).await;
+                    // It wasn't the length, then: that is asked for again.
+                    request = Cow::Borrowed(asked);
                 }
                 result => return result,
             }
@@ -831,7 +837,7 @@ impl Gateway {
 
         let status = resp.status();
         if !status.is_success() {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let body: serde_json::Value = self.in_time(resp.json()).await.unwrap_or_default();
             tracing::warn!(model = %request.model, status = status.as_u16(), "llm call failed");
             return Err(upstream(status.as_u16(), &body["error"]));
         }
@@ -1317,6 +1323,26 @@ mod tests {
         let r = gateway(&base).chat_stream(&long, &|_| ()).await;
         assert!(matches!(r, Err(GatewayError::Upstream { status: 400, .. })));
         assert_eq!(seen.0.lock().unwrap().len(), 3);
+    }
+
+    /// No endpoint at any length is one that is away, not one that is too short.
+    #[tokio::test]
+    async fn after_an_outage_the_full_length_is_asked_for() {
+        let ok = (
+            StatusCode::OK,
+            json!({"model": "m", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}),
+        );
+        let (base, seen) =
+            fake_openrouter_seq(vec![no_zdr_endpoint(), no_zdr_endpoint(), ok]).await;
+        let long = ChatRequest {
+            max_tokens: Some(64),
+            less_tokens: vec![4],
+            ..request()
+        };
+        gateway(&base).chat(&long).await.unwrap();
+        let seen = seen.0.lock().unwrap();
+        let asked: Vec<&Value> = seen.iter().map(|(_, b)| &b["max_tokens"]).collect();
+        assert_eq!(asked, [64, 4, 64]);
     }
 
     fn no_zdr_endpoint() -> (StatusCode, Value) {
