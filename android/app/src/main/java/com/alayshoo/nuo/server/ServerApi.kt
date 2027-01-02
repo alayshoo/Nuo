@@ -125,9 +125,12 @@ class ServerApi(address: String, token: String? = null, serverKey: ServerKey = M
         request("POST", "/v1/unlock", buildJsonObject { put("master_key", DeviceApi.b64(masterKey)) })
     }
 
-    /** Notifications are pushed to this phone, by its FCM token. */
+    /**
+     * Notifications are pushed to this phone, by its FCM token. Calendar reminders come as
+     * data for the app to draw: said in the query, which a server from before it ignores.
+     */
     suspend fun registerPushDevice(token: String) {
-        request("POST", "/v1/push/devices", buildJsonObject { put("token", token) })
+        request("POST", "/v1/push/devices?draws_reminders=true", buildJsonObject { put("token", token) })
     }
 
     /** No more pushes to this phone. */

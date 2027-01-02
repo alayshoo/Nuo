@@ -40,6 +40,9 @@ CREATE TABLE calendar_reminder_deliveries (
 );
 ";
 
+/// The event's colour, to show the reminder in; none on those queued before.
+pub const TINT_MIGRATION: &str = "ALTER TABLE calendar_reminders ADD COLUMN tint TEXT";
+
 /// A reminder found this late is still sent (the server was busy or briefly
 /// down); later than this, it's skipped.
 pub const LATE_MS: i64 = 15 * 60_000;
@@ -59,6 +62,8 @@ pub struct Due {
     pub title: String,
     pub body: String,
     pub day: String,
+    /// The event's colour: its own, or its calendar's.
+    pub tint: String,
     pub fire_at: i64,
 }
 
@@ -70,10 +75,11 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
     };
     let here = now_utc.with_timezone(&home).naive_local();
     // Hidden calendars stay quiet, and aren't read at all.
-    let shown: Vec<i64> = cal
-        .prepare_cached("SELECT id FROM calendars WHERE hidden = 0")?
-        .query_map([], |r| r.get(0))?
+    let tints: std::collections::HashMap<i64, String> = cal
+        .prepare_cached("SELECT id, tint FROM calendars WHERE hidden = 0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let shown: Vec<i64> = tints.keys().copied().collect();
     if shown.is_empty() {
         return Ok(Vec::new());
     }
@@ -86,9 +92,12 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
     )?;
     let mut out = Vec::new();
     for o in occurrences {
-        if o.reminders.is_empty() || (o.task && o.done) || !shown.contains(&o.calendar) {
+        if o.reminders.is_empty() || (o.task && o.done) {
             continue;
         }
+        let Some(calendars) = tints.get(&o.calendar) else {
+            continue;
+        };
         let span = if o.all_day {
             parse_day(&o.start).map(|d| (calendar::recur::midnight(d), None))
         } else {
@@ -125,6 +134,7 @@ pub fn due(cal: &Connection, home: chrono_tz::Tz, now: i64) -> Result<Vec<Due>, 
                     o.place.as_deref(),
                 ),
                 day: calendar::fmt_day(start.date()),
+                tint: o.tint.clone().unwrap_or_else(|| calendars.clone()),
                 fire_at,
             });
         }
@@ -270,8 +280,8 @@ pub fn queue(chat: &Connection, due: &[Due], now: i64) -> rusqlite::Result<usize
     for d in due {
         added += tx.execute(
             "INSERT OR IGNORE INTO calendar_reminders
-                (event_id, occurrence, minutes, title, body, day, fire_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (event_id, occurrence, minutes, title, body, day, tint, fire_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 d.event_id,
                 d.occurrence,
@@ -279,6 +289,7 @@ pub fn queue(chat: &Connection, due: &[Due], now: i64) -> rusqlite::Result<usize
                 d.title,
                 d.body,
                 d.day,
+                d.tint,
                 d.fire_at,
                 now
             ],
@@ -296,7 +307,7 @@ pub fn queue(chat: &Connection, due: &[Due], now: i64) -> rusqlite::Result<usize
 /// times, due within [`PUSH_WITHIN_MS`].
 pub fn pending(chat: &Connection, now: i64) -> rusqlite::Result<Vec<Outgoing>> {
     chat.prepare(
-        "SELECT id, event_id, title, body, day FROM calendar_reminders
+        "SELECT id, event_id, title, body, day, tint FROM calendar_reminders
          WHERE pushed_at IS NULL AND push_attempts < ?1 AND fire_at > ?2
            AND (push_next_at IS NULL OR push_next_at <= ?3)
          ORDER BY fire_at, id",
@@ -304,15 +315,19 @@ pub fn pending(chat: &Connection, now: i64) -> rusqlite::Result<Vec<Outgoing>> {
     .query_map(params![MAX_ATTEMPTS, now - PUSH_WITHIN_MS, now], |r| {
         let id: i64 = r.get(0)?;
         let event: i64 = r.get(1)?;
+        let mut data = vec![
+            ("reminder_id", id.to_string()),
+            ("event_id", event.to_string()),
+            ("calendar_day", r.get(4)?),
+        ];
+        if let Some(tint) = r.get::<_, Option<String>>(5)? {
+            data.push(("tint", tint));
+        }
         Ok(Outgoing {
             key: Key::calendar(id),
             title: r.get(2)?,
             body: r.get(3)?,
-            data: vec![
-                ("reminder_id", id.to_string()),
-                ("event_id", event.to_string()),
-                ("calendar_day", r.get(4)?),
-            ],
+            data,
         })
     })?
     .collect()
@@ -332,6 +347,7 @@ mod tests {
         }
         let chat = Connection::open_in_memory().unwrap();
         chat.execute_batch(MIGRATION).unwrap();
+        chat.execute_batch(TINT_MIGRATION).unwrap();
         (cal, chat)
     }
 
@@ -452,6 +468,13 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].key.queue, crate::push::Queue::Calendar);
         assert!(p[0].data.contains(&("calendar_day", "2026-03-10".into())));
+        let calendars: String = cal
+            .query_row("SELECT tint FROM calendars WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            p[0].data.contains(&("tint", calendars)),
+            "with no colour of its own, its calendar's"
+        );
         let behind = due(&cal, home, at(home, "2026-03-10T13:40")).unwrap();
         assert_eq!(
             behind[0].body, "In 20 minutes · 14:00–15:00 · Rua Augusta",
@@ -593,6 +616,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             day: "2026-03-10".into(),
+            tint: "sky".into(),
             fire_at: 1_000,
         };
         queue(&chat, &[d], 1_000).unwrap();

@@ -153,6 +153,12 @@ CREATE TABLE push_deliveries (
 );
 ";
 
+/// Whether a phone's app draws calendar reminders itself: only it can show one
+/// in its event's colour and without the app's icon. An app from before
+/// it could shows nothing for a push that it must draw, so it has to say it does.
+pub const DRAWS_MIGRATION: &str =
+    "ALTER TABLE push_devices ADD COLUMN draws_reminders INTEGER NOT NULL DEFAULT 0";
+
 /// Firebase's API, where messages are sent.
 pub const FCM_BASE: &str = "https://fcm.googleapis.com";
 /// Tries for each notification.
@@ -276,8 +282,8 @@ fn token_uri_allowed(uri: &str) -> bool {
 }
 
 /// Remember a phone's FCM token; at most [`MAX_DEVICES`], the oldest
-/// forgotten past that.
-pub fn register(conn: &Connection, token: &str, now: i64) -> Result<(), &'static str> {
+/// forgotten past that. `draws`: its app draws calendar reminders itself.
+pub fn register(conn: &Connection, token: &str, draws: bool, now: i64) -> Result<(), &'static str> {
     let token = token.trim();
     if token.is_empty()
         || token.len() > MAX_TOKEN_CHARS
@@ -287,9 +293,10 @@ pub fn register(conn: &Connection, token: &str, now: i64) -> Result<(), &'static
     }
     let run = || -> rusqlite::Result<()> {
         conn.execute(
-            "INSERT INTO push_devices (token, created_at, updated_at) VALUES (?1, ?2, ?2)
-             ON CONFLICT (token) DO UPDATE SET updated_at = excluded.updated_at",
-            params![token, now],
+            "INSERT INTO push_devices (token, draws_reminders, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT (token) DO UPDATE SET
+               updated_at = excluded.updated_at, draws_reminders = excluded.draws_reminders",
+            params![token, draws, now],
         )?;
         conn.execute(
             "DELETE FROM push_devices WHERE token NOT IN
@@ -321,6 +328,13 @@ pub fn forget_all(conn: &Connection) -> rusqlite::Result<usize> {
         return Ok(0);
     }
     conn.execute("DELETE FROM push_devices", [])
+}
+
+/// The phones whose app draws calendar reminders itself.
+fn drawing(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT token FROM push_devices WHERE draws_reminders = 1")?
+        .query_map([], |r| r.get(0))?
+        .collect()
 }
 
 pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -558,38 +572,40 @@ impl Pusher {
         Ok(granted.access_token)
     }
 
-    /// Push `n` to the phone with FCM token `device`.
+    /// Push `n` to the phone with FCM token `device`. `drawn`: the app draws
+    /// it, so it goes as data alone, which Android hands to the app even closed.
     pub async fn send(
         &self,
         account: &ServiceAccount,
         access: &str,
         device: &str,
         n: &Outgoing,
+        drawn: bool,
     ) -> Result<(), PushError> {
         let mut data = json!({"kind": n.key.queue.channel()});
         for (k, v) in &n.data {
             data[*k] = json!(v);
         }
-        let mut notification = json!({"title": n.title});
-        if !n.body.is_empty() {
-            notification["body"] = json!(n.body);
+        let mut message = json!({"token": device, "android": {"priority": "high"}});
+        if drawn {
+            data["title"] = json!(n.title);
+            data["body"] = json!(n.body);
+        } else {
+            message["notification"] = json!({"title": n.title});
+            if !n.body.is_empty() {
+                message["notification"]["body"] = json!(n.body);
+            }
+            // One per push, so a retry replaces rather than repeats it;
+            // in its kind's channel, with its icon and colour.
+            message["android"]["notification"] = json!({
+                "tag": n.key.tag(),
+                "channel_id": n.key.queue.channel(),
+                "icon": n.key.queue.icon(),
+                "color": n.key.queue.color(),
+            });
         }
-        let message = json!({"message": {
-            "token": device,
-            "notification": notification,
-            "data": data,
-            "android": {
-                "priority": "high",
-                // One per push, so a retry replaces rather than repeats it;
-                // in its kind's channel, with its icon and colour.
-                "notification": {
-                    "tag": n.key.tag(),
-                    "channel_id": n.key.queue.channel(),
-                    "icon": n.key.queue.icon(),
-                    "color": n.key.queue.color(),
-                },
-            },
-        }});
+        message["data"] = data;
+        let message = json!({"message": message});
         let url = format!(
             "{}/v1/projects/{}/messages:send",
             self.base, account.project_id
@@ -656,6 +672,7 @@ impl Pusher {
             };
             let todo = v.with_conn(Domain::Chat, |c| {
                 let devices = devices(c)?;
+                let drawing = drawing(c)?;
                 let mut todo = Vec::new();
                 for n in pending(c, now)? {
                     let left = undelivered(c, n.key, &devices)?;
@@ -663,12 +680,12 @@ impl Pusher {
                     let reached_before = left.len() < devices.len();
                     todo.push((n, left, reached_before));
                 }
-                Ok(todo)
+                Ok((todo, drawing))
             })?;
             Ok(Some((account, todo)))
         })
         .await;
-        let Ok(Ok(Some((account, todo)))) = found else {
+        let Ok(Ok(Some((account, (todo, drawing))))) = found else {
             return 0;
         };
         if todo.iter().all(|(_, left, _)| left.is_empty()) {
@@ -699,7 +716,8 @@ impl Pusher {
             let mut failed = false;
             let mut mismatched = Vec::new();
             for d in left.iter().filter(|d| !skip.contains(d)) {
-                match self.send(&account, &access, d, &n).await {
+                let drawn = n.key.queue == Queue::Calendar && drawing.contains(d);
+                match self.send(&account, &access, d, &n, drawn).await {
                     Ok(()) => reached.push(d.clone()),
                     Err(PushError::Gone) => gone_now.push(d.clone()),
                     Err(PushError::Mismatch) => mismatched.push(d.clone()),
@@ -782,7 +800,9 @@ mod tests {
             .unwrap();
         c.execute_batch(crate::notifications::MIGRATION).unwrap();
         c.execute_batch(MIGRATION).unwrap();
+        c.execute_batch(DRAWS_MIGRATION).unwrap();
         c.execute_batch(crate::reminders::MIGRATION).unwrap();
+        c.execute_batch(crate::reminders::TINT_MIGRATION).unwrap();
         c.execute_batch(crate::parcels::PUSH_MIGRATION).unwrap();
         c
     }
@@ -899,7 +919,7 @@ mod tests {
         let n = crate::notifications::send(&c, None, "Rent is due", "", 1_000).unwrap();
         let phones = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         for p in &phones {
-            register(&c, p, 0).unwrap();
+            register(&c, p, false, 0).unwrap();
         }
         pushed(
             &c,
@@ -926,12 +946,12 @@ mod tests {
     #[test]
     fn phones_are_remembered_up_to_ten() {
         let c = db();
-        assert!(register(&c, "", 0).is_err());
-        assert!(register(&c, "has space", 0).is_err());
+        assert!(register(&c, "", false, 0).is_err());
+        assert!(register(&c, "has space", false, 0).is_err());
         for i in 0..12 {
-            register(&c, &format!("token-{i}"), i).unwrap();
+            register(&c, &format!("token-{i}"), false, i).unwrap();
         }
-        register(&c, "token-5", 100).unwrap();
+        register(&c, "token-5", false, 100).unwrap();
         let d = devices(&c).unwrap();
         assert_eq!(d.len(), 10);
         assert_eq!(d[0], "token-5");

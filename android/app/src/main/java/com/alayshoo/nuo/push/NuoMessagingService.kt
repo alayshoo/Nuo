@@ -4,20 +4,22 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
 /**
- * Receives pushes: Nuo's notifications, calendar reminders and parcels' news. With the app
- * closed Android shows them itself and this isn't called; with it open, it
- * shows them here.
+ * Receives pushes: Nuo's notifications, calendar reminders and parcels' news. Calendar
+ * reminders are data alone, so they come here with the app closed too, and are
+ * always drawn by [Push]. The others Android shows itself with the app closed,
+ * without calling this; with it open, they are shown here.
  */
 class NuoMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        val shown = message.notification ?: return
         val data = message.data
+        val title = message.notification?.title ?: data["title"] ?: return
+        val body = message.notification?.body ?: data["body"]
         val (channel, id) = when (data["kind"]) {
             Push.CALENDAR_CHANNEL -> Push.CALENDAR_CHANNEL to data["reminder_id"]
             Push.PARCELS_CHANNEL -> Push.PARCELS_CHANNEL to data["news_id"]
             else -> Push.CHANNEL to data["notification_id"]
         }
-        Push.show(applicationContext, channel, id?.toLongOrNull() ?: return, shown.title ?: return, shown.body, data)
+        Push.show(applicationContext, channel, id?.toLongOrNull() ?: return, title, body, data)
     }
 
     /**

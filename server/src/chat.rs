@@ -106,6 +106,9 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE turns ADD COLUMN empty TEXT",
     // The main chat started over by the user (see `compaction::reset`).
     crate::compaction::RESET_MIGRATION,
+    // Calendar reminders in their event's colour, drawn by the phones that can.
+    crate::reminders::TINT_MIGRATION,
+    crate::push::DRAWS_MIGRATION,
 ];
 
 const CONVERSATIONS: &str = "

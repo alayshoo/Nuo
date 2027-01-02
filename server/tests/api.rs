@@ -5620,7 +5620,7 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
                 "POST",
                 "/v1/calendar/events",
                 Some(
-                    json!({"calendar": 1, "title": title, "start": start, "reminders": reminders}),
+                    json!({"calendar": 1, "title": title, "start": start, "reminders": reminders, "tint": "amber"}),
                 ),
             )
             .await;
@@ -5657,6 +5657,15 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    // This one's app draws calendar reminders itself.
+    let (status, _) = h
+        .authed(
+            "POST",
+            "/v1/push/devices?draws_reminders=true",
+            Some(json!({"token": "phone-2"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     h.state.push.flush(&h.state.vaults).await;
     log.lock().unwrap().clear();
 
@@ -5673,9 +5682,19 @@ async fn calendar_reminders_are_pushed_in_their_own_channel() {
         .filter(|(what, _)| what.starts_with("send"))
         .map(|(_, m)| &m["message"])
         .collect();
-    assert_eq!(sends.len(), 1, "{log:?}");
-    let m = sends[0];
-    assert_eq!(m["token"], "phone-1");
+    assert_eq!(sends.len(), 2, "{log:?}");
+    let to = |t: &str| *sends.iter().find(|m| m["token"] == t).unwrap();
+    // Data alone: with a `notification`, Android would draw it, not the app.
+    let m = to("phone-2");
+    assert!(m.get("notification").is_none(), "{m}");
+    assert!(m["android"].get("notification").is_none(), "{m}");
+    assert_eq!(m["android"]["priority"], "high");
+    assert_eq!(m["data"]["kind"], "calendar");
+    assert_eq!(m["data"]["title"], "Dentist");
+    assert_eq!(m["data"]["tint"], "amber", "the event's own colour");
+    assert!(m["data"]["body"].as_str().unwrap().starts_with("In "));
+    assert!(m["data"]["reminder_id"].is_string());
+    let m = to("phone-1");
     assert_eq!(m["notification"]["title"], "Dentist");
     let body = m["notification"]["body"].as_str().unwrap();
     // Five minutes away: it says so, not the ten it was set for.

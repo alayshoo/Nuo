@@ -3184,12 +3184,21 @@ struct Device {
     token: String,
 }
 
+#[derive(Deserialize)]
+struct DeviceCan {
+    /// Its app draws calendar reminders itself (see `push::DRAWS_MIGRATION`).
+    /// In the query, which a server from before it ignores.
+    #[serde(default)]
+    draws_reminders: bool,
+}
+
 /// The phone wants notifications pushed to it: each time the app opens, as
 /// Firebase may have given it a new token. Notifications still being pushed
 /// (from the last hour, not yet on every phone) go to it at once.
 async fn register_device(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
+    Query(DeviceCan { draws_reminders }): Query<DeviceCan>,
     body: Result<Json<Device>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Json(Device { token }) = body.map_err(|_| ApiError::BadRequest)?;
@@ -3201,7 +3210,7 @@ async fn register_device(
     chat_db(&state, move |c| {
         let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
         let paired = bearer(&headers).is_some_and(|t| auth.verify(t));
-        let saved = paired.then(|| crate::push::register(&tx, &token, now));
+        let saved = paired.then(|| crate::push::register(&tx, &token, draws_reminders, now));
         tx.commit()?;
         Ok(saved)
     })
